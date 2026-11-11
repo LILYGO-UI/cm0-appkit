@@ -3,6 +3,7 @@
 
 /* Product defaults shared by the launcher and independently built apps.
  * CMake's LilyGoUI targets propagate the selected profile to every consumer.
+ * LILYGO_UI_DEFAULT_MODEM_PATH is the board's nRF9151 AT serial port.
  * Keep this header free of LVGL types so boot tools can use it as well. */
 #ifndef LILYGO_UI_PLATFORM_K230
 #define LILYGO_UI_PLATFORM_K230 0
@@ -17,7 +18,7 @@
 #if LILYGO_UI_PLATFORM_K230
 #define LILYGO_UI_PLATFORM_NAME "k230"
 #define LILYGO_UI_DEFAULT_INPUT_PATH "auto"
-#define LILYGO_UI_DEFAULT_MODEM_PATH "/dev/ttyS3"
+#define LILYGO_UI_DEFAULT_MODEM_PATH "/dev/ttyS1"
 #define LILYGO_UI_DEFAULT_SYSFS_ROOT "/sys"
 #define LILYGO_UI_DEFAULT_DEV_ROOT "/dev"
 #define LILYGO_UI_DEFAULT_IIO_ROOT "/sys/bus/iio/devices"

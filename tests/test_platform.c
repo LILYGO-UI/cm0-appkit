@@ -12,7 +12,7 @@ int main(void)
 #if LILYGO_UI_PLATFORM_K230
     assert(strcmp(LILYGO_UI_PLATFORM_NAME, "k230") == 0);
     assert(strcmp(LILYGO_UI_DEFAULT_INPUT_PATH, "auto") == 0);
-    assert(strcmp(LILYGO_UI_DEFAULT_MODEM_PATH, "/dev/ttyS3") == 0);
+    assert(strcmp(LILYGO_UI_DEFAULT_MODEM_PATH, "/dev/ttyS1") == 0);
     assert(LV_COLOR_DEPTH == 16 && LV_DEF_REFR_PERIOD == 16);
 #else
     assert(strcmp(LILYGO_UI_PLATFORM_NAME, "cm0") == 0);

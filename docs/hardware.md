@@ -72,6 +72,13 @@ The profile header `cm0/platform.h` also exposes the shared default roots for
 `/sys`, `/dev`, IIO, I²C devices, and the modem path without requiring LVGL;
 applications may use environment overrides for diagnostics while keeping the
 profile defaults as their normal runtime paths.
+
+Applications include `<cm0/platform.h>` and use `LILYGO_UI_DEFAULT_MODEM_PATH`
+for the nRF9151 AT serial device. AppKit selects `/dev/ttyACM0` for CM0 and
+`/dev/ttyS1` for K230 through `LILYGO_UI_PLATFORM`; applications do not need
+their own board-specific serial paths. This supplies the device path only;
+modem power and UART pin configuration are prepared by the device system.
+
 The first valid backlight is selected in name order, preferring a writable
 device. `BacklightState::writable` lets applications disable controls when
 the process cannot adjust the panel. The first battery entry is used. This is a profile
