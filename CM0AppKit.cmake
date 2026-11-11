@@ -1,9 +1,57 @@
 include_guard(GLOBAL)
 
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/LilyGoUIDebianDependencies.cmake")
+
 set(CM0_VENDOR_SLUG "lilygo")
 set(CM0_APP_ID_PREFIX "cc.lilygo.cm0")
 set(LILYGO_UI_VENDOR_SLUG "lilygo")
 set(LILYGO_UI_APP_ID_PREFIX "cc.lilygo.ui")
+
+set(LILYGO_UI_PLATFORM "cm0" CACHE STRING "LILYGO UI product profile: cm0 or k230")
+set_property(CACHE LILYGO_UI_PLATFORM PROPERTY STRINGS cm0 k230)
+if(NOT LILYGO_UI_PLATFORM MATCHES "^(cm0|k230)$")
+    message(FATAL_ERROR "LILYGO_UI_PLATFORM must be cm0 or k230")
+endif()
+# A hardware profile does not determine its distribution or login stack. Keep
+# stock K230 Buildroot builds compatible while allowing the same board on Debian.
+if(LILYGO_UI_PLATFORM STREQUAL "k230")
+    set(_lilygo_ui_target_os_default "buildroot")
+else()
+    set(_lilygo_ui_target_os_default "debian")
+endif()
+set(LILYGO_UI_TARGET_OS "${_lilygo_ui_target_os_default}" CACHE STRING
+    "Target Linux distribution integration: debian or buildroot")
+set_property(CACHE LILYGO_UI_TARGET_OS PROPERTY STRINGS debian buildroot)
+if(NOT LILYGO_UI_TARGET_OS MATCHES "^(debian|buildroot)$")
+    message(FATAL_ERROR "LILYGO_UI_TARGET_OS must be debian or buildroot")
+endif()
+# Derive a compiled application's Debian architecture from its compiler target,
+# not the developer host or the historical default in application metadata.
+set(LILYGO_UI_DEBIAN_ARCHITECTURE "")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    set(LILYGO_UI_DEBIAN_ARCHITECTURE "arm64")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv64")
+    set(LILYGO_UI_DEBIAN_ARCHITECTURE "riscv64")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
+    set(LILYGO_UI_DEBIAN_ARCHITECTURE "amd64")
+endif()
+set(LILYGO_UI_DISPLAY_BACKEND "drm" CACHE STRING
+    "Linux display backend: drm (with fbdev fallback) or fbdev")
+set_property(CACHE LILYGO_UI_DISPLAY_BACKEND PROPERTY STRINGS drm fbdev)
+if(NOT LILYGO_UI_DISPLAY_BACKEND MATCHES "^(drm|fbdev)$")
+    message(FATAL_ERROR "LILYGO_UI_DISPLAY_BACKEND must be drm or fbdev")
+endif()
+if(LILYGO_UI_PLATFORM STREQUAL "k230")
+    set(_lilygo_ui_color_depth_default 16)
+else()
+    set(_lilygo_ui_color_depth_default 32)
+endif()
+set(LILYGO_UI_COLOR_DEPTH "${_lilygo_ui_color_depth_default}" CACHE STRING
+    "LVGL color depth: 16 (RGB565) or 32 (XRGB8888)")
+set_property(CACHE LILYGO_UI_COLOR_DEPTH PROPERTY STRINGS 16 32)
+if(NOT LILYGO_UI_COLOR_DEPTH MATCHES "^(16|32)$")
+    message(FATAL_ERROR "LILYGO_UI_COLOR_DEPTH must be 16 or 32")
+endif()
 
 if(CMAKE_CROSSCOMPILING)
     set(_cm0_simulator_default OFF)
@@ -24,6 +72,15 @@ endif()
 if(CM0_SIMULATOR AND _lilygo_ui_gpu)
     message(FATAL_ERROR
         "The ${LILYGO_UI_RENDERER} renderer requires a Linux DRM device build (CM0_SIMULATOR=OFF)")
+endif()
+if(_lilygo_ui_gpu AND NOT LILYGO_UI_DISPLAY_BACKEND STREQUAL "drm")
+    message(FATAL_ERROR "The ${LILYGO_UI_RENDERER} renderer requires LILYGO_UI_DISPLAY_BACKEND=drm")
+endif()
+if(_lilygo_ui_gpu AND NOT LILYGO_UI_COLOR_DEPTH STREQUAL "32")
+    message(FATAL_ERROR "The ${LILYGO_UI_RENDERER} renderer requires LILYGO_UI_COLOR_DEPTH=32")
+endif()
+if(LILYGO_UI_PLATFORM STREQUAL "k230" AND _lilygo_ui_gpu)
+    message(FATAL_ERROR "The K230 Linux BSP supports LILYGO_UI_RENDERER=software; it does not expose a supported EGL/GLES stack")
 endif()
 set(LILYGO_UI_GRAPHICS_DEBIAN_DEPENDS "")
 if(_lilygo_ui_gpu)
@@ -78,7 +135,7 @@ if(NOT TARGET lvgl)
     endif()
     if(CM0_SIMULATOR)
         pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
-    else()
+    elseif(LILYGO_UI_DISPLAY_BACKEND STREQUAL "drm")
         pkg_check_modules(DRM REQUIRED IMPORTED_TARGET libdrm)
         if(_lilygo_ui_gpu)
             pkg_check_modules(GRAPHICS QUIET IMPORTED_TARGET gbm egl glesv2)
@@ -122,6 +179,12 @@ if(NOT TARGET lvgl)
             "CM0_LVGL_SOURCE_DIR, or explicitly enable CM0_FETCH_LVGL.")
     endif()
 
+    # LVGL is an implementation dependency compiled into each consumer. Its
+    # upstream install rules must not leak liblvgl.a, headers or CMake exports
+    # into application archives or the architecture-independent source SDK.
+    # Linked targets are still built normally despite this directory property.
+    set_property(DIRECTORY "${_cm0_lvgl_source_dir}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+
     file(READ "${_cm0_lvgl_source_dir}/lv_version.h" _cm0_lvgl_version_header)
     foreach(_cm0_expected_definition IN ITEMS
             "LVGL_VERSION_MAJOR 9"
@@ -137,18 +200,57 @@ if(NOT TARGET lvgl)
     endforeach()
     message(STATUS
         "LilyGoUI: using LVGL ${_cm0_lvgl_version} from ${_cm0_lvgl_provider}")
-    message(STATUS "LilyGoUI: renderer ${LILYGO_UI_RENDERER}")
+    message(STATUS "LilyGoUI: platform ${LILYGO_UI_PLATFORM}, distribution ${LILYGO_UI_TARGET_OS}, backend ${LILYGO_UI_DISPLAY_BACKEND}, renderer ${LILYGO_UI_RENDERER}, color depth ${LILYGO_UI_COLOR_DEPTH}")
+    target_include_directories(lvgl PUBLIC "${_cm0_appkit_dir}/include")
     target_compile_definitions(lvgl PUBLIC
+        LILYGO_UI_PLATFORM_K230=$<STREQUAL:${LILYGO_UI_PLATFORM},k230>
+        LILYGO_UI_USE_DRM=$<STREQUAL:${LILYGO_UI_DISPLAY_BACKEND},drm>
+        LILYGO_UI_USE_FBDEV=1
+        LILYGO_UI_COLOR_DEPTH=${LILYGO_UI_COLOR_DEPTH}
         LILYGO_UI_USE_OPENGLES=$<STREQUAL:${LILYGO_UI_RENDERER},opengles>
         LILYGO_UI_USE_NANOVG=$<STREQUAL:${LILYGO_UI_RENDERER},nanovg>)
 
     if(NOT CM0_SIMULATOR)
         find_program(_cm0_patch_executable patch REQUIRED)
         set(_cm0_drm_patches
-            "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-recovery.patch"
-            "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-software-rotation.patch"
             "${_cm0_appkit_dir}/patches/lvgl-9.5.0-evdev-sync.patch"
             "${_cm0_appkit_dir}/patches/lvgl-9.5.0-keyboard.patch")
+        if(LILYGO_UI_DISPLAY_BACKEND STREQUAL "drm")
+            list(APPEND _cm0_drm_patches
+                "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-recovery.patch"
+                "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-software-rotation.patch")
+            set(_lilygo_ui_staging_patch
+                "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-staging.patch")
+            set(_lilygo_ui_plane_reset_patch
+                "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-plane-rotation-reset.patch")
+            # Profile patches extend the software DRM hunks. Remove these
+            # known top patches in reverse order before validating their
+            # prerequisites so repeated configuration remains supported.
+            foreach(_lilygo_ui_profile_patch IN ITEMS
+                    "${_lilygo_ui_plane_reset_patch}" "${_lilygo_ui_staging_patch}")
+                execute_process(
+                    COMMAND "${_cm0_patch_executable}" -p1 --reverse --force
+                            --dry-run --silent -i "${_lilygo_ui_profile_patch}"
+                    WORKING_DIRECTORY "${_cm0_lvgl_source_dir}"
+                    RESULT_VARIABLE _lilygo_ui_profile_applied
+                    OUTPUT_QUIET ERROR_QUIET)
+                if(_lilygo_ui_profile_applied EQUAL 0)
+                    execute_process(
+                        COMMAND "${_cm0_patch_executable}" -p1 --reverse --force
+                                --silent -i "${_lilygo_ui_profile_patch}"
+                        WORKING_DIRECTORY "${_cm0_lvgl_source_dir}"
+                        RESULT_VARIABLE _lilygo_ui_profile_removed
+                        OUTPUT_QUIET ERROR_QUIET)
+                    if(NOT _lilygo_ui_profile_removed EQUAL 0)
+                        message(FATAL_ERROR "Cannot refresh the K230 LVGL patch: ${_lilygo_ui_profile_patch}")
+                    endif()
+                endif()
+            endforeach()
+            if(LILYGO_UI_PLATFORM STREQUAL "k230")
+                list(APPEND _cm0_drm_patches "${_lilygo_ui_staging_patch}"
+                    "${_lilygo_ui_plane_reset_patch}")
+            endif()
+        endif()
         if(_lilygo_ui_gpu)
             list(APPEND _cm0_drm_patches
                 "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-egl.patch"
@@ -194,22 +296,24 @@ if(NOT TARGET lvgl)
             endif()
         endforeach()
 
-        set(_cm0_drm_source
-            "${_cm0_lvgl_source_dir}/src/drivers/display/drm/lv_linux_drm.c")
-        file(READ "${_cm0_drm_source}" _cm0_drm_source_contents)
-        foreach(_cm0_required_marker IN ITEMS
-                "bool needs_modeset;"
-                "ret = drmSetMaster(fd);"
-                "drm_dev->needs_modeset = true;"
-                "uint8_t * render_buf;"
-                "lv_draw_sw_rotate(px_map, drm_dev->act_buf->map")
-            string(FIND "${_cm0_drm_source_contents}"
-                "${_cm0_required_marker}" _cm0_marker_position)
-            if(_cm0_marker_position EQUAL -1)
-                message(FATAL_ERROR
-                    "CM0 LVGL DRM patches are not applied: missing '${_cm0_required_marker}'")
-            endif()
-        endforeach()
+        if(LILYGO_UI_DISPLAY_BACKEND STREQUAL "drm")
+            set(_cm0_drm_source
+                "${_cm0_lvgl_source_dir}/src/drivers/display/drm/lv_linux_drm.c")
+            file(READ "${_cm0_drm_source}" _cm0_drm_source_contents)
+            foreach(_cm0_required_marker IN ITEMS
+                    "bool needs_modeset;"
+                    "ret = drmSetMaster(fd);"
+                    "drm_dev->needs_modeset = true;"
+                    "uint8_t * render_buf;"
+                    "lv_draw_sw_rotate(px_map, drm_dev->act_buf->map")
+                string(FIND "${_cm0_drm_source_contents}"
+                    "${_cm0_required_marker}" _cm0_marker_position)
+                if(_cm0_marker_position EQUAL -1)
+                    message(FATAL_ERROR
+                        "LILYGO UI LVGL DRM patches are not applied: missing '${_cm0_required_marker}'")
+                endif()
+            endforeach()
+        endif()
     endif()
 
     if(CM0_SIMULATOR)
@@ -229,7 +333,10 @@ if(NOT TARGET lvgl)
             PkgConfig::SDL2 ${_cm0_freetype_link_libraries})
     else()
         target_link_libraries(lvgl PUBLIC
-            PkgConfig::DRM ${_cm0_freetype_link_libraries})
+            ${_cm0_freetype_link_libraries})
+        if(LILYGO_UI_DISPLAY_BACKEND STREQUAL "drm")
+            target_link_libraries(lvgl PUBLIC PkgConfig::DRM)
+        endif()
         if(_lilygo_ui_gpu)
             target_link_libraries(lvgl PUBLIC PkgConfig::GRAPHICS ${CMAKE_DL_LIBS})
         endif()
@@ -280,6 +387,41 @@ function(_cm0_ensure_system_status)
 endfunction()
 
 _cm0_ensure_system_status()
+
+function(_cm0_ensure_hardware)
+    if(TARGET cm0_hardware)
+        return()
+    endif()
+    # Hardware is statically compiled into each consumer, but native ALSA
+    # remains a shared runtime dependency of the resulting executable. Keep
+    # the package dependency conditional so command-adapter-only builds do not
+    # acquire an unnecessary audio package.
+    set(LILYGO_UI_HARDWARE_RUNTIME_DEBIAN_DEPENDS "" PARENT_SCOPE)
+    add_library(cm0_hardware STATIC
+        "${_cm0_appkit_dir}/src/hardware.cpp")
+    target_include_directories(cm0_hardware PUBLIC
+        "${_cm0_appkit_dir}/include")
+    target_compile_features(cm0_hardware PUBLIC cxx_std_17)
+    # Non-UI backends consume platform.h through Hardware without linking LVGL.
+    target_compile_definitions(cm0_hardware PUBLIC
+        LILYGO_UI_PLATFORM_K230=$<STREQUAL:${LILYGO_UI_PLATFORM},k230>)
+    target_compile_options(cm0_hardware PRIVATE -Wall -Wextra -Wpedantic)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_path(LILYGO_UI_ALSA_INCLUDE_DIR NAMES alsa/asoundlib.h)
+        find_library(LILYGO_UI_ALSA_LIBRARY NAMES asound)
+        if(LILYGO_UI_ALSA_INCLUDE_DIR AND LILYGO_UI_ALSA_LIBRARY)
+            target_compile_definitions(cm0_hardware PRIVATE LILYGO_UI_HARDWARE_HAS_ALSA=1)
+            target_include_directories(cm0_hardware PRIVATE "${LILYGO_UI_ALSA_INCLUDE_DIR}")
+            target_link_libraries(cm0_hardware PRIVATE "${LILYGO_UI_ALSA_LIBRARY}")
+            set(LILYGO_UI_HARDWARE_RUNTIME_DEBIAN_DEPENDS
+                "libasound2t64 | libasound2" PARENT_SCOPE)
+        endif()
+    endif()
+    add_library(LilyGoCM0AppKit::Hardware ALIAS cm0_hardware)
+    add_library(LilyGoUI::Hardware ALIAS cm0_hardware)
+endfunction()
+
+_cm0_ensure_hardware()
 
 function(_cm0_ensure_status_bar)
     if(TARGET cm0_status_bar)
@@ -410,6 +552,10 @@ macro(lilygo_ui_enable_standalone_package app_slug)
     set(CPACK_DEBIAN_APP_FILE_NAME DEB-DEFAULT)
     set(CPACK_DEBIAN_APP_PACKAGE_DEPENDS
         "libc6, libstdc++6, libdrm2, libfreetype6, lilygo-ui-appkit-dev (>= 0.1.0)")
+    if(LILYGO_UI_HARDWARE_RUNTIME_DEBIAN_DEPENDS)
+        string(APPEND CPACK_DEBIAN_APP_PACKAGE_DEPENDS
+            ", ${LILYGO_UI_HARDWARE_RUNTIME_DEBIAN_DEPENDS}")
+    endif()
     if(LILYGO_UI_GRAPHICS_DEBIAN_DEPENDS)
         string(APPEND CPACK_DEBIAN_APP_PACKAGE_DEPENDS
             ", ${LILYGO_UI_GRAPHICS_DEBIAN_DEPENDS}")
@@ -420,10 +566,10 @@ macro(lilygo_ui_enable_standalone_package app_slug)
         "${CM0_VENDOR_SLUG}-cm0-${_cm0_package_slug}")
     set(CPACK_DEBIAN_APP_PACKAGE_REPLACES
         "${CM0_VENDOR_SLUG}-cm0-${_cm0_package_slug}")
-    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
     if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
         set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "arm64")
     endif()
+    lilygo_ui_enable_debian_dependencies()
     include(CPack)
 endmacro()
 
@@ -448,13 +594,17 @@ macro(cm0_enable_standalone_package app_slug)
     set(CPACK_DEBIAN_APP_FILE_NAME DEB-DEFAULT)
     set(CPACK_DEBIAN_APP_PACKAGE_DEPENDS
         "libc6, libstdc++6, libdrm2, libfreetype6, lilygo-ui-appkit-dev (>= 0.1.0)")
+    if(LILYGO_UI_HARDWARE_RUNTIME_DEBIAN_DEPENDS)
+        string(APPEND CPACK_DEBIAN_APP_PACKAGE_DEPENDS
+            ", ${LILYGO_UI_HARDWARE_RUNTIME_DEBIAN_DEPENDS}")
+    endif()
     if(LILYGO_UI_GRAPHICS_DEBIAN_DEPENDS)
         string(APPEND CPACK_DEBIAN_APP_PACKAGE_DEPENDS
             ", ${LILYGO_UI_GRAPHICS_DEBIAN_DEPENDS}")
     endif()
-    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
     if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
         set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "arm64")
     endif()
+    lilygo_ui_enable_debian_dependencies()
     include(CPack)
 endmacro()

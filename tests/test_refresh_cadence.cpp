@@ -1,19 +1,20 @@
 #include <lvgl.h>
 #include <cm0/typography.h>
+#include <cm0/platform.h>
 
 #include <assert.h>
 #include <cstdint>
 #include <vector>
 
 namespace {
-constexpr uint32_t kPeriodMs = 20;
+constexpr uint32_t kPeriodMs = LILYGO_UI_DEFAULT_REFRESH_PERIOD;
 constexpr uint32_t kDurationMs = 1000;
 uint32_t now_ms = 0;
 std::vector<uint32_t> frames;
 std::vector<uint32_t> animation_steps;
 std::vector<uint32_t> input_reads;
 
-void expect_50_hz(const std::vector<uint32_t> &samples) {
+void expect_profile_cadence(const std::vector<uint32_t> &samples) {
     assert(samples.size() == kDurationMs / kPeriodMs);
     for (size_t index = 0; index < samples.size(); ++index)
         assert(samples[index] == (index + 1) * kPeriodMs);
@@ -65,9 +66,9 @@ int main() {
         lv_obj_invalidate(lv_screen_active());
         lv_timer_handler();
     }
-    expect_50_hz(frames);
-    expect_50_hz(animation_steps);
-    expect_50_hz(input_reads);
+    expect_profile_cadence(frames);
+    expect_profile_cadence(animation_steps);
+    expect_profile_cadence(input_reads);
 
     lv_anim_delete_all();
     lv_indev_delete(input);

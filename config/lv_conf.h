@@ -2,12 +2,14 @@
 #define LILYGO_CM0_APPKIT_LV_CONF_H
 #define LV_CONF_H
 
-#define LV_COLOR_DEPTH 32
+#include "../include/cm0/platform.h"
+
+#define LV_COLOR_DEPTH LILYGO_UI_COLOR_DEPTH
 #define LV_MEM_SIZE (8U * 1024U * 1024U)
 
-/* Match the 50 Hz panel: display refresh, animation steps and input polling. */
+/* Match the product's display, animation and input cadence. */
 #ifndef LV_DEF_REFR_PERIOD
-#define LV_DEF_REFR_PERIOD 20
+#define LV_DEF_REFR_PERIOD LILYGO_UI_DEFAULT_REFRESH_PERIOD
 #endif
 
 #ifndef LILYGO_UI_USE_OPENGLES
@@ -38,9 +40,10 @@
 #define LV_USE_EVDEV 0
 #else
 #define LV_USE_SDL 0
-#define LV_USE_LINUX_FBDEV 1
-#define LV_USE_LINUX_DRM 1
+#define LV_USE_LINUX_FBDEV LILYGO_UI_USE_FBDEV
+#define LV_USE_LINUX_DRM LILYGO_UI_USE_DRM
 #define LV_USE_LINUX_DRM_GBM_BUFFERS 0
+#define LV_LINUX_DRM_STAGING LILYGO_UI_PLATFORM_K230
 #define LV_USE_EVDEV 1
 #endif
 

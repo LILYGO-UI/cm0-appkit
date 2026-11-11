@@ -1,5 +1,6 @@
 #include <cm0/app.h>
 #include <cm0/input.h>
+#include <cm0/platform.h>
 #include <cm0/status_bar.h>
 #include <src/core/lv_group_private.h>
 #include <src/misc/lv_event_private.h>
@@ -16,8 +17,12 @@
 #include <SDL.h>
 #include <src/drivers/sdl/lv_sdl_window.h>
 #else
+#if LV_USE_LINUX_DRM
 #include <src/drivers/display/drm/lv_linux_drm.h>
+#endif
+#if LV_USE_LINUX_FBDEV
 #include <src/drivers/display/fb/lv_linux_fbdev.h>
+#endif
 #include <src/drivers/evdev/lv_evdev.h>
 #endif
 
@@ -976,18 +981,14 @@ static void fit_simulator_window(lv_display_t *display, int width, int height) {
 
 static int parse_options(int argc, char **argv,
                          app_runtime_options_t *options) {
-#if defined(CM0_APP_SIMULATOR)
-  options->display_backend = "sdl";
-#else
-  options->display_backend = "drm";
-#endif
-  options->fbdev_path = "/dev/fb0";
-  options->drm_path = "/dev/dri/card0";
+  options->display_backend = LILYGO_UI_DEFAULT_DISPLAY_BACKEND;
+  options->fbdev_path = LILYGO_UI_DEFAULT_FBDEV_PATH;
+  options->drm_path = LILYGO_UI_DEFAULT_DRM_PATH;
   options->drm_connector_id = -1;
-  options->input_path = "/dev/input/by-path/platform-3f205000.i2c-event";
-  options->orientation = "portrait";
-  options->width = 568;
-  options->height = 1232;
+  options->input_path = LILYGO_UI_DEFAULT_INPUT_PATH;
+  options->orientation = LILYGO_UI_DEFAULT_ORIENTATION;
+  options->width = LILYGO_UI_DEFAULT_WIDTH;
+  options->height = LILYGO_UI_DEFAULT_HEIGHT;
 
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--app-id") == 0 && i + 1 < argc)
@@ -1090,7 +1091,7 @@ static lv_display_t *create_display(const app_runtime_options_t *options,
   lv_display_t *display = lv_sdl_window_create(options->width, options->height);
   if (display) {
     lv_sdl_window_set_title(display,
-                            options->app_id ? options->app_id : "CM0 App");
+                            options->app_id ? options->app_id : "LILYGO UI App");
     lv_sdl_window_set_resizeable(display, true);
     fit_simulator_window(display, options->width, options->height);
     *input = cm0_input_create_pointer(options->input_path);
@@ -1101,14 +1102,18 @@ static lv_display_t *create_display(const app_runtime_options_t *options,
   lv_display_t *display = NULL;
   lv_result_t result = LV_RESULT_INVALID;
   if (strcmp(options->display_backend, "fbdev") == 0) {
+#if LV_USE_LINUX_FBDEV
     display = lv_linux_fbdev_create();
     if (display)
       result = lv_linux_fbdev_set_file(display, options->fbdev_path);
+#endif
   } else if (strcmp(options->display_backend, "drm") == 0) {
+#if LV_USE_LINUX_DRM
     display = lv_linux_drm_create();
     if (display)
       result = lv_linux_drm_set_file(display, options->drm_path,
                                      options->drm_connector_id);
+#endif
   }
   if (display && result != LV_RESULT_OK) {
     lv_display_delete(display);

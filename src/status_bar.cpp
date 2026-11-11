@@ -157,11 +157,11 @@ lv_obj_t *create_status_bar_view(lv_obj_t *parent, StatusBarState *state) {
                           LV_PART_INDICATOR);
   lv_obj_set_style_radius(state->battery_bar, 4, LV_PART_INDICATOR);
   lv_bar_set_range(state->battery_bar, 0, 100);
-  lv_bar_set_value(state->battery_bar, 82, LV_ANIM_OFF);
+  lv_bar_set_value(state->battery_bar, 0, LV_ANIM_OFF);
 
   state->battery_label = lv_label_create(state->battery_bar);
   lv_obj_set_name_static(state->battery_label, "cm0_status_bar_battery_text");
-  lv_label_set_text(state->battery_label, "82");
+  lv_label_set_text(state->battery_label, "--");
   lv_obj_set_style_text_font(state->battery_label, lilygo_ui_font_get(22), 0);
   lv_obj_set_style_text_color(state->battery_label, lv_color_hex(0xffffff), 0);
   lv_obj_center(state->battery_label);
@@ -218,13 +218,20 @@ void refresh(StatusBarState *state) {
   else
     show_only(state->wifi_high, state);
 
-  const int capacity = status.battery_present && status.battery_capacity >= 0
-                           ? status.battery_capacity
-                           : 0;
-  char capacity_text[12];
-  snprintf(capacity_text, sizeof(capacity_text), "%d", capacity);
-  lv_bar_set_value(state->battery_bar, capacity, LV_ANIM_OFF);
-  lv_label_set_text(state->battery_label, capacity_text);
+  const bool capacity_known = status.battery_present &&
+                              status.battery_capacity >= 0 &&
+                              status.battery_capacity <= 100;
+  lv_bar_set_value(state->battery_bar,
+                    capacity_known ? status.battery_capacity : 0, LV_ANIM_OFF);
+  if (capacity_known) {
+    char capacity_text[12];
+    snprintf(capacity_text, sizeof(capacity_text), "%d", status.battery_capacity);
+    lv_label_set_text(state->battery_label, capacity_text);
+  } else {
+    // Missing telemetry must not report an empty battery. Some product BSPs
+    // expose a fuel gauge only to their original hardware-control service.
+    lv_label_set_text(state->battery_label, "--");
+  }
 }
 
 void timer_tick(lv_timer_t *timer) {

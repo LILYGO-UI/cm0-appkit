@@ -1,0 +1,22 @@
+--- a/src/drivers/display/drm/lv_linux_drm.c
++++ b/src/drivers/display/drm/lv_linux_drm.c
+@@ -522,6 +522,19 @@
+     drm_add_plane_property(drm_dev, "CRTC_W", drm_dev->width);
+     drm_add_plane_property(drm_dev, "CRTC_H", drm_dev->height);
+ 
++    /* Rotation is performed in the software render buffer. A previous
++     * client (including the K230 stock launcher) can leave a rotated plane
++     * behind, even after releasing DRM master. Reset that persistent state
++     * in the same atomic commit as our framebuffer and native rectangles. */
++    if(get_plane_property_id(drm_dev, "rotation")) {
++        ret = drm_add_plane_property(drm_dev, "rotation", DRM_MODE_ROTATE_0);
++        if(ret) {
++            drmModeAtomicFree(drm_dev->req);
++            drm_dev->req = NULL;
++            return ret;
++        }
++    }
++
+     ret = drmModeAtomicCommit(drm_dev->fd, drm_dev->req, flags, drm_dev);
+     if(ret) {
+         LV_LOG_ERROR("drmModeAtomicCommit failed: %s (%d)", strerror(errno), errno);

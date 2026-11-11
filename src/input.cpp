@@ -1,5 +1,6 @@
 #include <cm0/input.h>
 #include "keyboard_device.h"
+#include "pointer_device.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -41,12 +42,12 @@ bool fd_is_tca8418_keyboard(int fd)
     });
 }
 
-int open_keyboard_fd()
+std::vector<std::string> input_event_nodes()
 {
-    DIR *dir = opendir("/dev/input");
-    if (!dir) return -1;
-
     std::vector<std::string> event_nodes;
+    DIR *dir = opendir("/dev/input");
+    if (!dir) return event_nodes;
+
     struct dirent *entry;
     while ((entry = readdir(dir)) != nullptr) {
         if (strncmp(entry->d_name, "event", 5) == 0)
@@ -54,9 +55,13 @@ int open_keyboard_fd()
     }
     closedir(dir);
     std::sort(event_nodes.begin(), event_nodes.end());
+    return event_nodes;
+}
 
+int open_keyboard_fd()
+{
     int result = -1;
-    for (const std::string &event_node : event_nodes) {
+    for (const std::string &event_node : input_event_nodes()) {
         char path[128];
         snprintf(path, sizeof(path), "/dev/input/%s", event_node.c_str());
         const int fd = open(path, O_RDONLY | O_NOCTTY | O_CLOEXEC);
@@ -69,6 +74,51 @@ int open_keyboard_fd()
     }
     return result;
 }
+
+lilygo_input_detail::pointer_axes pointer_axes_for_fd(int fd)
+{
+    auto read_pair = [fd](int x_code, int y_code) {
+        lilygo_input_detail::pointer_axes axes;
+        input_absinfo x{}, y{};
+        if (ioctl(fd, EVIOCGABS(x_code), &x) == 0 &&
+            ioctl(fd, EVIOCGABS(y_code), &y) == 0)
+            axes = {x.minimum, y.minimum, x.maximum, y.maximum};
+        return axes;
+    };
+    return lilygo_input_detail::pointer_calibration(
+        read_pair(ABS_X, ABS_Y),
+        read_pair(ABS_MT_POSITION_X, ABS_MT_POSITION_Y));
+}
+
+int open_pointer_fd()
+{
+    int selected = -1;
+    int best_rank = 0;
+    for (const std::string &event_node : input_event_nodes()) {
+        const std::string path = "/dev/input/" + event_node;
+        const int fd = open(path.c_str(), O_RDONLY | O_NOCTTY | O_CLOEXEC);
+        if (fd < 0) continue;
+        char name[256] = {};
+        ioctl(fd, EVIOCGNAME(sizeof(name)), name);
+        unsigned long keys[(KEY_MAX / (sizeof(unsigned long) * 8U)) + 1] = {};
+        unsigned long properties[(INPUT_PROP_MAX / (sizeof(unsigned long) * 8U)) + 1] = {};
+        ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys);
+        ioctl(fd, EVIOCGPROP(sizeof(properties)), properties);
+        const int rank = lilygo_input_detail::pointer_rank(
+            name, pointer_axes_for_fd(fd),
+            has_key(keys, sizeof(keys) / sizeof(keys[0]), BTN_TOUCH),
+            has_key(properties, sizeof(properties) / sizeof(properties[0]), INPUT_PROP_DIRECT),
+            has_key(keys, sizeof(keys) / sizeof(keys[0]), BTN_TOOL_PEN));
+        if (rank > best_rank) {
+            if (selected >= 0) close(selected);
+            selected = fd;
+            best_rank = rank;
+        } else {
+            close(fd);
+        }
+    }
+    return selected;
+}
 #endif
 
 }  // namespace
@@ -80,7 +130,17 @@ extern "C" lv_indev_t *cm0_input_create_pointer(const char *path)
     (void)path;
     return lv_sdl_mouse_create();
 #else
-    return lv_evdev_create(LV_INDEV_TYPE_POINTER, path);
+    const int fd = strcmp(path, "auto") == 0
+                       ? open_pointer_fd()
+                       : open(path, O_RDONLY | O_NOCTTY | O_CLOEXEC);
+    if (fd < 0) return nullptr;
+    const auto axes = pointer_axes_for_fd(fd);
+    // lv_evdev_create_fd owns fd on success and closes it on failure.
+    lv_indev_t *pointer = lv_evdev_create_fd(LV_INDEV_TYPE_POINTER, fd);
+    if (pointer && axes.valid())
+        lv_evdev_set_calibration(pointer, axes.min_x, axes.min_y,
+                                axes.max_x, axes.max_y);
+    return pointer;
 #endif
 }
 

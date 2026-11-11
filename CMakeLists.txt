@@ -23,13 +23,21 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     # These tests compile the patched driver functions with device mocks, so
     # both production and experimental backends remain covered on the host.
     foreach(_driver_test IN ITEMS
-            drm_handoff evdev_sync drm_egl_lifecycle drm_software_buffer
+            drm_handoff evdev_sync drm_egl_lifecycle drm_software_buffer drm_staging
             nanovg_lifecycle nanovg_glyph_cache nanovg_pending)
         string(REPLACE "_" "-" _driver_test_name "${_driver_test}")
         add_test(NAME "lilygo-ui-${_driver_test_name}"
             COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${_driver_test}.sh"
                 "${_cm0_lvgl_source_dir}" "${CMAKE_C_COMPILER}")
     endforeach()
+    add_test(NAME lilygo-ui-platform
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_platform.sh"
+            "${CMAKE_C_COMPILER}")
+    add_executable(lilygo-ui-pointer-detection-tests tests/test_pointer_detection.cpp)
+    target_compile_features(lilygo-ui-pointer-detection-tests PRIVATE cxx_std_17)
+    target_compile_options(lilygo-ui-pointer-detection-tests PRIVATE
+        -Wall -Wextra -Wpedantic -UNDEBUG)
+    add_test(NAME lilygo-ui-pointer-detection COMMAND lilygo-ui-pointer-detection-tests)
     add_executable(cm0-appkit-system-status-tests
         tests/test_system_status.cpp)
     target_compile_features(cm0-appkit-system-status-tests PRIVATE cxx_std_17)
@@ -39,6 +47,31 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         LilyGoUI::SystemStatus)
     add_test(NAME cm0-appkit-system-status
         COMMAND cm0-appkit-system-status-tests)
+
+    add_executable(lilygo-ui-hardware-tests
+        tests/test_hardware.cpp)
+    target_compile_features(lilygo-ui-hardware-tests PRIVATE cxx_std_17)
+    target_compile_options(lilygo-ui-hardware-tests PRIVATE
+        -Wall -Wextra -Wpedantic -UNDEBUG)
+    target_compile_definitions(lilygo-ui-hardware-tests PRIVATE
+        LILYGO_UI_TEST_EXPECT_K230=$<STREQUAL:${LILYGO_UI_PLATFORM},k230>)
+    target_link_libraries(lilygo-ui-hardware-tests PRIVATE
+        LilyGoUI::Hardware)
+    add_test(NAME lilygo-ui-hardware
+        COMMAND lilygo-ui-hardware-tests)
+    add_test(NAME lilygo-ui-hardware-alsa
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hardware_alsa.sh"
+            "${CMAKE_CXX_COMPILER}")
+
+    add_executable(lilygo-ui-status-bar-battery-tests
+        tests/test_status_bar_battery.cpp)
+    target_compile_features(lilygo-ui-status-bar-battery-tests PRIVATE cxx_std_17)
+    target_compile_options(lilygo-ui-status-bar-battery-tests PRIVATE
+        -Wall -Wextra -Wpedantic -UNDEBUG)
+    target_link_libraries(lilygo-ui-status-bar-battery-tests PRIVATE
+        LilyGoUI::StatusBar)
+    add_test(NAME lilygo-ui-status-bar-battery
+        COMMAND lilygo-ui-status-bar-battery-tests)
 
     add_executable(lilygo-ui-keyboard-detection-tests
         tests/test_keyboard_detection.cpp)
@@ -103,10 +136,14 @@ install(FILES
         "${CMAKE_CURRENT_BINARY_DIR}/LilyGoUIConfigVersion.cmake"
         DESTINATION "${_appkit_cmake_dir}"
         COMPONENT appkit_dev)
-install(DIRECTORY config include patches third_party
+install(DIRECTORY cmake config include patches third_party
         DESTINATION "${_appkit_cmake_dir}"
         COMPONENT appkit_dev)
-install(PROGRAMS tools/graphics-diagnostics.sh
+install(PROGRAMS tools/prepare-riscv64-sysroot.py
+        DESTINATION "${_appkit_cmake_dir}/tools"
+        COMPONENT appkit_dev)
+install(PROGRAMS tools/check-k230-target.sh
+                 tools/graphics-diagnostics.sh
                  tools/run-graphics-comparison.py
         DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/lilygo-ui-appkit"
         COMPONENT appkit_dev)
@@ -146,7 +183,14 @@ install(FILES
         DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/lilygo-ui-appkit-dev"
         COMPONENT appkit_dev)
 
-set(CPACK_GENERATOR DEB)
+if(LILYGO_UI_TARGET_OS STREQUAL "buildroot")
+    set(CPACK_GENERATOR TGZ)
+    set(CPACK_PACKAGE_FILE_NAME "lilygo-ui-appkit-dev-${LILYGO_UI_VERSION}-all")
+    set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY OFF)
+    set(CPACK_SET_DESTDIR ON)
+else()
+    set(CPACK_GENERATOR DEB)
+endif()
 set(CPACK_PACKAGE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dist")
 set(CPACK_PACKAGE_NAME "lilygo-ui-appkit-dev")
 set(CPACK_PACKAGE_VERSION "${LILYGO_UI_VERSION}")
@@ -160,7 +204,7 @@ set(CPACK_DEBIAN_APPKIT_DEV_PACKAGE_NAME "lilygo-ui-appkit-dev")
 set(CPACK_DEBIAN_APPKIT_DEV_FILE_NAME DEB-DEFAULT)
 set(CPACK_DEBIAN_APPKIT_DEV_PACKAGE_ARCHITECTURE all)
 set(CPACK_DEBIAN_APPKIT_DEV_PACKAGE_DEPENDS
-    "cmake, pkg-config, libdrm-dev, libfreetype6-dev")
+    "cmake, pkg-config, libdrm-dev, libfreetype6-dev, libasound2-dev")
 set(CPACK_DEBIAN_APPKIT_DEV_PACKAGE_RECOMMENDS
     "libgbm-dev, libegl-dev, libgles-dev")
 set(CPACK_DEBIAN_APPKIT_DEV_PACKAGE_PROVIDES

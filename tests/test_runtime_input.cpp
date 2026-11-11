@@ -42,6 +42,9 @@ class InputFixture {
     lv_init();
     display = lv_display_create(480, 640);
     assert(display);
+    // The pixel assertions below inspect XRGB8888. Product display defaults
+    // may use RGB565, but keyboard/focus semantics are color independent.
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_XRGB8888);
     lv_display_set_buffers(display, pixels, nullptr, sizeof(pixels),
                            LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, [](lv_display_t *target,

@@ -231,7 +231,8 @@ int main(void)
     for(int cycle = 0; cycle < 64; cycle++) {
         lv_display_t display = new_display();
         assert(lv_linux_drm_set_file(&display, "/dev/dri/card0", -1) == LV_RESULT_OK);
-        assert(heap_buffer_attempts == 0 && display.mode == LV_DISPLAY_RENDER_MODE_DIRECT);
+        assert(heap_buffer_attempts == 0);
+        assert(display.mode == (LV_LINUX_DRM_STAGING ? LV_DISPLAY_RENDER_MODE_FULL : LV_DISPLAY_RENDER_MODE_DIRECT));
         assert(scratch_size == (size_t)568 * 1232 * 4);
         lv_event_t event = {&display, display.driver_data, LV_EVENT_RESOLUTION_CHANGED};
         for(int rotation = 1; rotation <= 3; rotation++) {
@@ -243,7 +244,7 @@ int main(void)
         }
         display.rotation = LV_DISPLAY_ROTATION_0;
         drm_rotation_event_cb(&event);
-        assert(display.mode == LV_DISPLAY_RENDER_MODE_DIRECT);
+        assert(display.mode == (LV_LINUX_DRM_STAGING ? LV_DISPLAY_RENDER_MODE_FULL : LV_DISPLAY_RENDER_MODE_DIRECT));
         destroy_display(&display);
         assert(scratch_maps == scratch_unmaps && scanout_maps == scanout_unmaps);
     }

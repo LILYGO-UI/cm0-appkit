@@ -92,7 +92,8 @@ def check_no_public_fonts(files: dict[str, Path], component: str) -> None:
                 f"{component} duplicates a shared font: {name}")
 
 
-def verify(dev: Path, apps: list[Path], readelf: str | None) -> None:
+def verify(dev: Path, apps: list[Path], readelf: str | None,
+           architecture: str | None = None) -> None:
     dev_metadata = fields(dev)
     require(dev_metadata["Package"] == "lilygo-ui-appkit-dev", "Wrong source SDK package")
     version = dev_metadata["Version"]
@@ -103,7 +104,7 @@ def verify(dev: Path, apps: list[Path], readelf: str | None) -> None:
     depends = dev_metadata.get("Depends", "")
     require("lilygo-ui-appkit-runtime" not in depends and "lilygo-ui-appkit-dev" not in depends,
             "Source SDK retains a runtime-package or self dependency")
-    for dependency in ("cmake", "pkg-config", "libdrm-dev", "libfreetype6-dev"):
+    for dependency in ("cmake", "pkg-config", "libdrm-dev", "libfreetype6-dev", "libasound2-dev"):
         relation(dev_metadata, "Depends", dependency)
     for package in MIGRATED_PACKAGES:
         relation(dev_metadata, "Provides", f"{package} (= {version})")
@@ -131,6 +132,10 @@ def verify(dev: Path, apps: list[Path], readelf: str | None) -> None:
         configs = [path for path in dev_files.values() if path.name == "LilyGoUIConfig.cmake"]
         require(len(configs) == 1, "Source SDK must contain one LilyGoUI CMake package")
         config_dir = configs[0].parent
+        require(config_dir.relative_to(dev_root).as_posix() == "usr/lib/cmake/LilyGoUI",
+                "Source SDK CMake package must be installed under /usr/lib/cmake/LilyGoUI")
+        require(not any(name.startswith("src/") for name in dev_files),
+                "Source SDK contains files installed under the build source directory")
         for name in (
             "CM0AppKit.cmake", "LilyGoUIConfigVersion.cmake", "config/lv_conf.h",
             "include/cm0/app.h", "include/cm0/typography.h", "include/cm0/status_bar.h",
@@ -140,6 +145,12 @@ def verify(dev: Path, apps: list[Path], readelf: str | None) -> None:
             "patches/lvgl-9.5.0-drm-egl.patch", "patches/lvgl-9.5.0-drm-handoff.patch",
             "patches/lvgl-9.5.0-evdev-sync.patch", "patches/lvgl-9.5.0-gles2-shaders.patch",
             "patches/lvgl-9.5.0-nanovg-drm.patch",
+            "cmake/k230-debian-toolchain.cmake", "include/cm0/hardware.h",
+            "cmake/k230-macos-clang.cmake", "tools/prepare-riscv64-sysroot.py",
+            "cmake/LilyGoUIDebianDependencies.cmake",
+            "cmake/LilyGoUIDebianDependenciesHook.cmake",
+            "cmake/debian_dependencies.py",
+            "src/hardware.cpp",
         ):
             require((config_dir / name).is_file(), f"Source SDK is missing {name}")
         for license_name in FONT_LICENSES:
@@ -157,6 +168,9 @@ def verify(dev: Path, apps: list[Path], readelf: str | None) -> None:
             app_metadata = fields(app)
             name = app_metadata["Package"]
             require(bool(name) and name.startswith("lilygo-ui-"), f"Invalid application package: {name}")
+            if architecture:
+                require(app_metadata["Architecture"] == architecture,
+                        f"{name}: expected {architecture}, got {app_metadata['Architecture']}")
             relation(app_metadata, "Depends", f"lilygo-ui-appkit-dev (>= {APPKIT_DEV_MIN_VERSION})")
             require("lilygo-ui-appkit-runtime" not in app_metadata.get("Depends", ""),
                     f"{name} still requires the obsolete runtime package")
@@ -165,6 +179,25 @@ def verify(dev: Path, apps: list[Path], readelf: str | None) -> None:
             app_root = work / f"app-{index}"
             command("dpkg-deb", "-x", app, app_root)
             app_files = package_files(app_root)
+            require(not any(path.startswith("src/") for path in app_files),
+                    f"{name} contains files installed under the build source directory")
+            if name == "lilygo-ui-launcher":
+                require(not any(path.startswith("etc/init.d/S99lilygo") or
+                                path.endswith("/k230-network.py") for path in app_files),
+                        "Debian launcher contains Buildroot-only startup integration")
+                for required in (
+                    "usr/lib/systemd/system/lilygo-ui-launcher.service",
+                    "usr/lib/systemd/system/lilygo-ui-wifi-country.service",
+                    "usr/lib/lilygo-ui-launcher/lilygo-ui-launcher-first-boot",
+                    "usr/lib/lilygo-ui-launcher/lilygo-ui-launcher-setup-region",
+                    "etc/pam.d/lilygo-ui-launcher",
+                ):
+                    require(required in app_files, f"Debian launcher is missing {required}")
+                if app_metadata["Architecture"] == "riscv64":
+                    require("raspi-config" not in app_metadata.get("Depends", ""),
+                            "K230 Debian launcher must not require raspi-config")
+                    require("vc4" not in app_metadata.get("Depends", ""),
+                            "K230 Debian launcher must not require Raspberry Pi graphics")
             check_no_public_fonts(app_files, name)
             require(not any(is_library_output(path) and
                             ("appkit" in path.name.lower() or "lvgl" in path.name.lower())
@@ -173,8 +206,18 @@ def verify(dev: Path, apps: list[Path], readelf: str | None) -> None:
             elf_files = [path for path in app_files.values() if is_elf(path)]
             require(bool(elf_files), f"{name} does not contain an ELF application binary")
             for binary in elf_files:
+                header = command(readelf, "-h", binary)
+                if app_metadata["Architecture"] == "riscv64":
+                    require("RISC-V" in header and "ELF64" in header,
+                            f"{name}/{binary.name} is not a riscv64 executable")
                 dynamic = command(readelf, "-d", "--wide", binary)
                 needed = re.findall(r"\(NEEDED\).*\[([^]]+)\]", dynamic)
+                for soname, dependency in (("libc.so.6", "libc6"),
+                                           ("libstdc++.so.6", "libstdc++6")):
+                    if soname in needed:
+                        require(re.search(r"(?:^|,\s*)" + re.escape(dependency) +
+                                          r"\s*\(>=\s*[^)]+\)", app_metadata.get("Depends", "")),
+                                f"{name}/{binary.name} lacks a versioned {dependency} dependency")
                 require(not any("lilygo-ui-appkit" in dependency or "lvgl" in dependency.lower()
                                 for dependency in needed),
                         f"{name}/{binary.name} still depends on a shared AppKit/LVGL library")
@@ -187,11 +230,13 @@ def main() -> int:
     parser.add_argument("--dev", required=True, type=Path)
     parser.add_argument("--app", action="append", type=Path, default=[],
                         help="Optional application package; may be repeated")
-    parser.add_argument("--readelf", default=shutil.which("aarch64-linux-gnu-readelf") or shutil.which("readelf"),
-                        help="ELF inspector for --app; defaults to AArch64 cross readelf or native readelf")
+    parser.add_argument("--architecture", choices=("arm64", "riscv64", "amd64"),
+                        help="Require every application package to have this target architecture")
+    parser.add_argument("--readelf", default=shutil.which("readelf") or shutil.which("riscv64-linux-gnu-readelf") or shutil.which("aarch64-linux-gnu-readelf"),
+                        help="ELF inspector for --app; defaults to native or available cross readelf")
     args = parser.parse_args()
     try:
-        verify(args.dev.resolve(), [path.resolve() for path in args.app], args.readelf)
+        verify(args.dev.resolve(), [path.resolve() for path in args.app], args.readelf, args.architecture)
     except (PackageError, OSError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1

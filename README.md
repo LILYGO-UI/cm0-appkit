@@ -1,5 +1,8 @@
 # LILYGO UI AppKit
 
+The T-Display-K230 Linux board is supported through the shared `k230` profile.
+See [K230 build, deployment and validation](docs/k230.md).
+
 LILYGO UI AppKit is the standalone, LVGL-based source SDK for LILYGO Linux
 products. Each application compiles and statically links its AppKit and LVGL
 code. CM0 is the first product profile.
@@ -11,7 +14,14 @@ find_package(LilyGoUI CONFIG REQUIRED)
 ```
 
 The SDK exposes `LilyGoUI::LVGL`, `LilyGoUI::UIFonts`,
-`LilyGoUI::SystemStatus`, `LilyGoUI::StatusBar`, and `LilyGoUI::Runtime`.
+`LilyGoUI::SystemStatus`, `LilyGoUI::Hardware`, `LilyGoUI::StatusBar`, and
+`LilyGoUI::Runtime`. `LilyGoUI::Hardware` provides optional Linux backends for
+backlight and power-supply telemetry, plus native ALSA and an optional `amixer`
+adapter. A product profile can pass its hardware paths at runtime,
+and host tests can inject temporary paths; applications should handle
+`unsupported` and `unavailable` results as normal capability states.
+See [the hardware capability API](docs/hardware.md) for the Debian runtime
+boundary and a usage example.
 Shared status-bar and home-indicator source code is implemented here once and
 compiled into consumers through these targets. The former `LilyGoCM0AppKit`
 package/targets remain migration-only aliases.
@@ -88,8 +98,12 @@ LVGL, patches, common font faces, and licenses. It contains no AppKit/LVGL share
 object and provides no library ABI capability. Applications depend on it for
 the common font files.
 
-Applications declare their direct system-library dependencies again and do not
-bundle duplicate font faces. Build and package AppKit separately:
+Applications call `lilygo_ui_enable_debian_dependencies()` before
+`include(CPack)` to derive minimum system-library versions from the staged ELF
+files and target sysroot. Explicit dependencies for fonts, services and
+runtime-loaded libraries are retained. See [Debian application
+dependencies](docs/debian-packaging.md) for integration and diagnostics.
+Applications do not bundle duplicate font faces. Build and package AppKit separately:
 
 ```sh
 cmake --preset cm0-cross

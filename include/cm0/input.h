@@ -9,7 +9,10 @@
 extern "C" {
 #endif
 
-/* Create the configured pointer device.  The caller owns the returned LVGL
+/* Create the configured pointer device, or discover a touchscreen with "auto".
+ * Discovery prefers Goodix/GT9895 and uses the advertised absolute ranges,
+ * including devices which only expose ABS_MT_POSITION_X/Y.
+ * The caller owns the returned LVGL
  * input device and must delete it before deleting the display. */
 lv_indev_t *cm0_input_create_pointer(const char *path);
 

@@ -188,7 +188,7 @@ lv_display_t *create_display(const Options &options,
     return nullptr;
   }
   // Match the runtime's clockwise 90-degree landscape orientation.
-  lv_display_set_rotation(display, landscape ? LV_DISPLAY_ROTATION_270
+  lv_display_set_rotation(display, landscape ? LV_DISPLAY_ROTATION_90
                                              : LV_DISPLAY_ROTATION_0);
   return display;
 #else
@@ -385,7 +385,8 @@ void run_until(double deadline) {
 }
 
 bool write_ppm(const char *path, int width, int height, const uint8_t *pixels,
-                size_t stride, bool flip_y) {
+                size_t stride, bool flip_y,
+                lv_color_format_t format = LV_COLOR_FORMAT_XRGB8888) {
   FILE *file = std::fopen(path, "wb");
   if (!file) {
     std::perror(path);
@@ -395,12 +396,23 @@ bool write_ppm(const char *path, int width, int height, const uint8_t *pixels,
   std::vector<uint8_t> row(static_cast<size_t>(width) * 3);
   for (int y = 0; ok && y < height; ++y) {
     const int source_y = flip_y ? height - 1 - y : y;
-    const auto *source = reinterpret_cast<const lv_color32_t *>(
-        pixels + static_cast<size_t>(source_y) * stride);
+    const auto *source = pixels + static_cast<size_t>(source_y) * stride;
     for (int x = 0; x < width; ++x) {
-      row[x * 3] = source[x].red;
-      row[x * 3 + 1] = source[x].green;
-      row[x * 3 + 2] = source[x].blue;
+      if (format == LV_COLOR_FORMAT_RGB565) {
+        uint16_t pixel;
+        std::memcpy(&pixel, source + x * 2, sizeof(pixel));
+        const uint8_t red = (pixel >> 11) & 0x1f;
+        const uint8_t green = (pixel >> 5) & 0x3f;
+        const uint8_t blue = pixel & 0x1f;
+        row[x * 3] = (red << 3) | (red >> 2);
+        row[x * 3 + 1] = (green << 2) | (green >> 4);
+        row[x * 3 + 2] = (blue << 3) | (blue >> 2);
+      } else {
+        const auto &pixel = reinterpret_cast<const lv_color32_t *>(source)[x];
+        row[x * 3] = pixel.red;
+        row[x * 3 + 1] = pixel.green;
+        row[x * 3 + 2] = pixel.blue;
+      }
     }
     ok = std::fwrite(row.data(), 1, row.size(), file) == row.size();
   }
@@ -522,13 +534,14 @@ bool capture(lv_display_t *display, const char *path,
   const lv_draw_buf_t *buffer = last_buffer;
   const lv_color_format_t format = lv_display_get_color_format(display);
   if (!buffer || !buffer->data ||
-      (format != LV_COLOR_FORMAT_XRGB8888 && format != LV_COLOR_FORMAT_ARGB8888) ||
+      (format != LV_COLOR_FORMAT_XRGB8888 && format != LV_COLOR_FORMAT_ARGB8888 &&
+       format != LV_COLOR_FORMAT_RGB565) ||
       buffer->header.w < static_cast<uint32_t>(width) ||
       buffer->header.h < static_cast<uint32_t>(height)) {
-    std::fputs("Capture requires a full-size 32-bit software draw buffer.\n", stderr);
+    std::fputs("Capture requires a full-size RGB565 or 32-bit software draw buffer.\n", stderr);
     return false;
   }
-  return write_ppm(path, width, height, buffer->data, buffer->header.stride, false);
+  return write_ppm(path, width, height, buffer->data, buffer->header.stride, false, format);
 #endif
 }
 

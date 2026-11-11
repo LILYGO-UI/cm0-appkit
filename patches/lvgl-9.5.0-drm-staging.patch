@@ -1,0 +1,66 @@
+--- a/src/drivers/display/drm/lv_linux_drm.c
++++ b/src/drivers/display/drm/lv_linux_drm.c
+@@ -44,6 +44,10 @@
+ #endif
+ 
+ #define BUFFER_CNT 2
++
++#ifndef LV_LINUX_DRM_STAGING
++    #define LV_LINUX_DRM_STAGING 0
++#endif
+ 
+ /**********************
+  *      TYPEDEFS
+@@ -260,8 +264,17 @@
+     /* Portrait keeps the zero-copy direct path. Landscape switches to the
+      * separate full render buffer so flush can rotate into native scanout. */
+     lv_display_set_resolution(disp, hor_res, ver_res);
+-    lv_display_set_buffers_with_stride(disp, drm_dev->drm_bufs[1].map, drm_dev->drm_bufs[0].map, buf_size,
+-                                       stride, LV_DISPLAY_RENDER_MODE_DIRECT);
++    if(LV_LINUX_DRM_STAGING) {
++        /* The K230 VO scanout must never be an LVGL draw target. Reuse the
++         * anonymous rotation buffer for portrait too; only the completed
++         * frame is copied into the next scanout buffer before page flip. */
++        lv_display_set_buffers(disp, drm_dev->render_buf, NULL,
++                               drm_dev->render_buf_size, LV_DISPLAY_RENDER_MODE_FULL);
++    }
++    else {
++        lv_display_set_buffers_with_stride(disp, drm_dev->drm_bufs[1].map, drm_dev->drm_bufs[0].map, buf_size,
++                                           stride, LV_DISPLAY_RENDER_MODE_DIRECT);
++    }
+     lv_display_add_event_cb(disp, drm_rotation_event_cb,
+                             LV_EVENT_RESOLUTION_CHANGED, drm_dev);
+ 
+@@ -1127,9 +1140,20 @@
+         const int32_t src_width = lv_display_get_horizontal_resolution(disp);
+         const int32_t src_height = lv_display_get_vertical_resolution(disp);
+         const uint32_t src_stride = lv_draw_buf_width_to_stride(src_width, color_format);
+-        lv_draw_sw_rotate(px_map, drm_dev->act_buf->map, src_width, src_height,
+-                          src_stride, drm_dev->act_buf->pitch, rotation,
+-                          color_format);
++        if(rotation == LV_DISPLAY_ROTATION_0) {
++            /* DRM pitches may contain padding. Copy only active pixels,
++             * using the independent source and destination row strides. */
++            const uint32_t row_bytes = src_width * lv_color_format_get_size(color_format);
++            for(int32_t y = 0; y < src_height; y++) {
++                memcpy(drm_dev->act_buf->map + (size_t)y * drm_dev->act_buf->pitch,
++                       px_map + (size_t)y * src_stride, row_bytes);
++            }
++        }
++        else {
++            lv_draw_sw_rotate(px_map, drm_dev->act_buf->map, src_width, src_height,
++                              src_stride, drm_dev->act_buf->pitch, rotation,
++                              color_format);
++        }
+     }
+ 
+     if(drm_dmabuf_set_plane(drm_dev, drm_dev->act_buf)) {
+@@ -1146,7 +1170,7 @@
+     lv_display_t * disp = lv_event_get_current_target(event);
+     drm_dev_t * drm_dev = lv_event_get_user_data(event);
+ 
+-    if(lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_0) {
++    if(!LV_LINUX_DRM_STAGING && lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_0) {
+         size_t buf_size = LV_MIN(drm_dev->drm_bufs[1].size, drm_dev->drm_bufs[0].size);
+         lv_display_set_buffers_with_stride(disp, drm_dev->drm_bufs[1].map,
+                                            drm_dev->drm_bufs[0].map, buf_size,
