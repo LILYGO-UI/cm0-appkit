@@ -75,9 +75,11 @@ profile defaults as their normal runtime paths.
 
 Applications include `<cm0/platform.h>` and use `LILYGO_UI_DEFAULT_MODEM_PATH`
 for the nRF9151 AT serial device. AppKit selects `/dev/ttyACM0` for CM0 and
-`/dev/ttyS1` for K230 through `LILYGO_UI_PLATFORM`; applications do not need
+`/dev/ttyS3` for K230 through `LILYGO_UI_PLATFORM`; applications do not need
 their own board-specific serial paths. This supplies the device path only;
 modem power and UART pin configuration are prepared by the device system.
+K230's `/dev/ttyS1` connects to the nRF52840, so an AT response from that port
+does not identify the nRF9151.
 
 The first valid backlight is selected in name order, preferring a writable
 device. `BacklightState::writable` lets applications disable controls when
@@ -86,3 +88,29 @@ input, not an application-specific chip protocol. Sensor,
 camera, serial/modem and network service adapters remain separate follow-up
 backends; applications should not access raw I²C, GPIO or vendor registers
 through this API.
+
+## K230 nRF9151 bring-up
+
+The [reference BSP UART3 patch](https://github.com/Xinyuan-LilyGO/T-Display-K230/blob/c27c58c07ca5e39d15f5dcf1b7103aead29282df/k230_bsp/overlay/buildroot-overlay/linux/0061-riscv-dts-rm69a10-enable-uart3-nrf9151.patch)
+routes TX/RX to IO28/IO29 and returns IO50/IO51 to GPIO mode to avoid a UART3
+RX conflict. It configures IO2 as a GPIO output but leaves the modem enable
+level to userspace. A present `/dev/ttyS3` does not imply that the modem is
+enabled or that the running DTB contains those pinctrl groups.
+
+The [reference Launcher](https://github.com/Xinyuan-LilyGO/T-Display-K230/blob/c27c58c07ca5e39d15f5dcf1b7103aead29282df/k230_launcher/k230_phone_ui/src/ui_nrf9151_manager.c)
+prepares the pinmux, holds `/dev/gpiochip0` line 2 high, and waits 600 ms before
+opening the UART at 115200 8N1 without flow control. AppKit currently supplies
+the modem path only; it does not perform that GPIO initialization. A system
+component must provide the enable lifecycle when replacing the reference
+Launcher. UART pin multiplexing belongs in the device tree.
+
+For a manual enable test with libgpiod 2.x, first close other modem clients,
+then run `gpioset -c gpiochip0 2=1` as root on the K230 and keep it running.
+After at least 600 ms, use a separate serial client to send `AT` with CRLF to
+`/dev/ttyS3`. The GPIO line must remain requested during the test; its value
+is not guaranteed after `gpioset` exits. If the line is busy, inspect its
+existing consumer with `gpioinfo -c gpiochip0 2` instead of replacing it.
+See the [libgpiod gpioset documentation](https://libgpiod.readthedocs.io/en/v2.3.1/gpioset.html)
+for command syntax and line lifetime. If enabling the module does not restore
+responses, inspect the loaded DTB/pinctrl configuration for both
+`uart3_nrf9151_pins` and `uart3_conflict_gpio_pins`.

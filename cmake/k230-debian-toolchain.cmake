@@ -2,22 +2,12 @@
 # The vendor Buildroot output remains suitable only for its own root filesystem.
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR riscv64)
-set(LILYGO_UI_DEBIAN_SYSROOT "$ENV{LILYGO_UI_DEBIAN_SYSROOT}" CACHE PATH
-    "Debian riscv64 sysroot containing the target development packages")
-if(NOT LILYGO_UI_DEBIAN_SYSROOT)
-    get_filename_component(_k230_default_sysroot
-        "${CMAKE_CURRENT_LIST_DIR}/../.cache/k230-debian/sysroot" ABSOLUTE)
-    set(LILYGO_UI_DEBIAN_SYSROOT "${_k230_default_sysroot}" CACHE PATH
-        "Debian riscv64 sysroot containing the target development packages" FORCE)
-endif()
-get_filename_component(LILYGO_UI_DEBIAN_SYSROOT "${LILYGO_UI_DEBIAN_SYSROOT}" ABSOLUTE)
+include("${CMAKE_CURRENT_LIST_DIR}/k230-bsp.cmake")
 if(NOT IS_DIRECTORY "${LILYGO_UI_DEBIAN_SYSROOT}/usr/include" OR
    NOT IS_DIRECTORY "${LILYGO_UI_DEBIAN_SYSROOT}/usr/lib")
     message(FATAL_ERROR
         "Incomplete Debian development sysroot: ${LILYGO_UI_DEBIAN_SYSROOT}\n"
-        "Prepare it with:\n"
-        "  python3 ${CMAKE_CURRENT_LIST_DIR}/../tools/prepare-riscv64-sysroot.py\n"
-        "Or set LILYGO_UI_DEBIAN_SYSROOT to an existing Debian riscv64 sysroot.")
+        "Check the selected LILYGO_UI_DEBIAN_SYSROOT or configure with a fresh build directory.")
 endif()
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
     include("${CMAKE_CURRENT_LIST_DIR}/k230-macos-clang.cmake")

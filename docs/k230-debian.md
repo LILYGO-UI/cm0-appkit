@@ -18,32 +18,12 @@ Homebrew LLVM and LLD, which run natively and produce Linux riscv64 binaries:
 
 ```sh
 brew install cmake ninja llvm lld pkg-config dpkg
-python3 tools/prepare-riscv64-sysroot.py
 ```
 
-The preparation script works on both hosts. It downloads Debian trixie/riscv64
-development packages, verifies each archive's SHA-256, resolves `Depends` and
-`Pre-Depends`, and extracts files without running target code or maintainer
-scripts. Its default packages cover AppKit, all applications, and Launcher
-(including DRM, FreeType, ALSA, JSON-C, JPEG, curl, SQLite, OpenSSL, Opus, PAM,
-and GLib). The shared default sysroot is `.cache/k230-debian/sysroot` inside
-the selected AppKit source SDK. All applications using that SDK share it.
-Additional libraries can be installed cumulatively:
+The `k230-debian` toolchain downloads the matching `canaan-gen` BSP on the first configure. The project caches the verified archive and the extracted `sysroot/` in `.cache/k230-bsp/20261116T104343Z/`. CMake and `lpm pack` both use this cache. `-DK230_BSP_CACHE_DIR=/absolute/path` selects a different cache directory. Set `LILYGO_UI_DEBIAN_SYSROOT` to use a custom development sysroot. For a custom package selection, the optional `tools/prepare-riscv64-sysroot.py --output /path/to/custom-sysroot` can prepare a separate directory.
 
 ```sh
-python3 tools/prepare-riscv64-sysroot.py --packages libexample-dev
-```
-
-The package index and archives are cached. Use `--refresh-index` to refresh
-package versions, or `--output /path/to/sysroot` to prepare another location.
-Existing directories without `sysroot-packages.json` are never overwritten.
-Adding packages keeps the existing files available for ongoing builds; version
-updates prepare a replacement sysroot completely before switching directories.
-Do not refresh package versions while a build is using that sysroot.
-The build host also needs `lpm` and CPack's Debian packaging tools.
-
-```sh
-# Optional when using a sysroot outside the default AppKit cache:
+# Optional when using a sysroot outside the project BSP cache:
 # export LILYGO_UI_DEBIAN_SYSROOT=/path/to/debian-riscv64-sysroot
 cmake --preset k230-debian
 cmake --build --preset k230-debian --parallel 4
