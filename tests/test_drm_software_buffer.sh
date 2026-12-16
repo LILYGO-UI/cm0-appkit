@@ -15,8 +15,9 @@ trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 driver=src/drivers/display/drm/lv_linux_drm.c
 mkdir -p "$scratch/source/$(dirname "$driver")"
 cp "$lvgl_source/$driver" "$scratch/source/$driver"
+cp "$lvgl_source/${driver%.c}.h" "$scratch/source/${driver%.c}.h"
 # Normalize the optional top patch before validating its prerequisite hunks.
-for patch_name in drm-plane-rotation-reset drm-staging; do
+for patch_name in drm-plane-rotation-reset drm-staging drm-scanout; do
     profile_patch="$test_dir/../patches/lvgl-9.5.0-$patch_name.patch"
     if patch --batch --silent --reverse --dry-run -p1 -d "$scratch/source" < "$profile_patch" >/dev/null 2>&1; then
         patch --batch --silent --reverse -p1 -d "$scratch/source" < "$profile_patch"

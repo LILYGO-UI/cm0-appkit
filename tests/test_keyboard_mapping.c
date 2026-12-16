@@ -1,3 +1,4 @@
+#include "../src/shift_tap.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -129,6 +130,8 @@ typedef struct {
     int fd, root_x, root_y, key, state;
     bool deleting;
     bool left_shift, right_shift, caps;
+    bool left_ctrl, right_ctrl, ime_space_down;
+    lilygo_shift_tap_t shift_tap;
     uint16_t active_key_code;
     int active_key;
 } lv_evdev_t;
@@ -174,6 +177,18 @@ static void lv_async_call(void (*callback)(void *), void *data)
     ++deleted;
 }
 
+enum { LV_EVENT_LILYGO_INPUT_METHOD_TOGGLE = 100 };
+static bool can_switch;
+static unsigned toggle_count;
+static void lv_indev_send_event(lv_indev_t *indev, int code, bool *handled) {
+    assert(indev && code == LV_EVENT_LILYGO_INPUT_METHOD_TOGGLE);
+    ++toggle_count;
+    *handled = can_switch;
+}
+static void *lv_indev_get_group(lv_indev_t *indev) { return indev; }
+static void *lv_group_get_focused(void *group) { return group; }
+#include "shift_key.inc"
+#include "ime_shortcut.inc"
 #include "keyboard_process.inc"
 #define read mocked_read
 #include "evdev_read.inc"
@@ -184,6 +199,7 @@ static void reset(lv_evdev_t *driver)
     memset(driver, 0, sizeof(*driver));
     driver->fd = 7;
     queued = consumed = deleted = 0;
+    toggle_count = 0;
 }
 
 static lv_indev_data_t read_sample(lv_indev_t *indev)
@@ -267,8 +283,72 @@ static void test_caps_lock_and_shifted_text(void)
     assert(sample.state == LV_INDEV_STATE_PRESSED && sample.key == 'B');
 }
 
+static void test_language_shortcut(void)
+{
+    lv_evdev_t driver;
+    lv_indev_t indev = {LV_INDEV_TYPE_KEYPAD, &driver};
+    reset(&driver);
+    can_switch = true;
+    enqueue_event(EV_KEY, KEY_LEFTCTRL, 1);
+    enqueue_event(EV_KEY, KEY_RIGHTCTRL, 1);
+    enqueue_event(EV_KEY, KEY_LEFTCTRL, 0);
+    enqueue_event(EV_KEY, KEY_SPACE, 1);
+    enqueue_event(EV_KEY, KEY_RIGHTCTRL, 0);
+    enqueue_event(EV_KEY, KEY_SPACE, 2);
+    enqueue_event(EV_KEY, KEY_SPACE, 0);
+    lv_indev_data_t sample = read_sample(&indev);
+    assert(toggle_count == 1 && sample.key == 0 && !driver.ime_space_down);
+    enqueue_event(EV_KEY, KEY_SPACE, 1);
+    assert(read_sample(&indev).key == ' ' && toggle_count == 1);
+    enqueue_event(EV_KEY, KEY_SPACE, 0);
+    read_sample(&indev);
+    can_switch = false;
+    enqueue_event(EV_KEY, KEY_LEFTCTRL, 1);
+    enqueue_event(EV_KEY, KEY_SPACE, 1);
+    assert(read_sample(&indev).key == ' ' && toggle_count == 2);
+}
+
+static void test_standalone_shift(void)
+{
+    lv_evdev_t driver;
+    lv_indev_t indev = {LV_INDEV_TYPE_KEYPAD, &driver};
+    reset(&driver);
+    can_switch = true;
+    enqueue_event(EV_KEY, KEY_LEFTSHIFT, 1);
+    enqueue_event(EV_KEY, KEY_LEFTSHIFT, 2);
+    assert(read_sample(&indev).key == 0 && toggle_count == 0);
+    enqueue_event(EV_KEY, KEY_LEFTSHIFT, 0);
+    enqueue_event(EV_KEY, KEY_LEFTSHIFT, 0);
+    assert(read_sample(&indev).key == 0 && toggle_count == 1);
+    enqueue_event(EV_KEY, KEY_RIGHTSHIFT, 1);
+    enqueue_event(EV_KEY, KEY_RIGHTSHIFT, 0);
+    read_sample(&indev);
+    assert(toggle_count == 2);
+
+    /* Either press order and either release order make this a chord. */
+    const uint16_t partners[] = {KEY_A, KEY_TAB, KEY_1, KEY_LEFTCTRL, KEY_RIGHTALT, KEY_LEFTSHIFT, KEY_FN};
+    for (size_t i = 0; i < sizeof(partners) / sizeof(partners[0]); ++i) {
+        for (int shift_first = 0; shift_first < 2; ++shift_first) {
+            for (int shift_up_first = 0; shift_up_first < 2; ++shift_up_first) {
+                enqueue_event(EV_KEY, shift_first ? KEY_RIGHTSHIFT : partners[i], 1);
+                enqueue_event(EV_KEY, shift_first ? partners[i] : KEY_RIGHTSHIFT, 1);
+                enqueue_event(EV_KEY, shift_up_first ? KEY_RIGHTSHIFT : partners[i], 0);
+                enqueue_event(EV_KEY, shift_up_first ? partners[i] : KEY_RIGHTSHIFT, 0);
+                while (consumed < queued) read_sample(&indev);
+                assert(toggle_count == 2);
+                queued = consumed = 0;
+            }
+        }
+    }
+    enqueue_event(EV_KEY, KEY_LEFTSHIFT, 1);
+    enqueue_event(EV_KEY, KEY_1, 1);
+    assert(read_sample(&indev).key == '!');
+}
+
 int main(void)
 {
+    test_language_shortcut();
+    test_standalone_shift();
     test_shift_tab_release_pairing();
     test_modifier_release_does_not_release_key();
     test_caps_lock_and_shifted_text();

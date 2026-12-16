@@ -52,6 +52,7 @@
 #define LV_USE_LOG 1
 #define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
 #define LV_USE_OBJ_NAME 1
+#define LV_USE_SNAPSHOT 1
 #define LV_USE_TRANSLATION 1
 
 #define LV_USE_FS_STDIO 1

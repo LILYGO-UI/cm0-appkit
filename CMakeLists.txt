@@ -20,6 +20,12 @@ if(LILYGO_UI_BUILD_GRAPHICS_BENCHMARK)
 endif()
 
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(lilygo-ui-control-tests tests/test_control.cpp src/control_capture.cpp)
+    target_compile_features(lilygo-ui-control-tests PRIVATE cxx_std_17)
+    target_compile_options(lilygo-ui-control-tests PRIVATE -UNDEBUG)
+    target_include_directories(lilygo-ui-control-tests PRIVATE include)
+    target_link_libraries(lilygo-ui-control-tests PRIVATE LilyGoUI::LVGL)
+    add_test(NAME lilygo-ui-control COMMAND lilygo-ui-control-tests)
     # These tests compile the patched driver functions with device mocks, so
     # both production and experimental backends remain covered on the host.
     foreach(_driver_test IN ITEMS
@@ -108,11 +114,11 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         -Wall -Wextra -Wpedantic -UNDEBUG)
     target_link_libraries(lilygo-ui-runtime-input-tests PRIVATE
         LilyGoUI::Runtime)
-    foreach(_input_test IN ITEMS controls focus focus-cleanup scan-completion keyboard scroll enter hotplug navigation browse-region scope focus-ring native-focus-outline)
+    foreach(_input_test IN ITEMS controls focus focus-cleanup scan-completion keyboard scroll enter hotplug navigation browse-region scope focus-ring native-focus-outline pinyin pinyin-touch pinyin-fallback pinyin-switch pinyin-shift)
         add_test(NAME "lilygo-ui-runtime-input-${_input_test}"
             COMMAND lilygo-ui-runtime-input-tests "${_input_test}")
         set_tests_properties("lilygo-ui-runtime-input-${_input_test}"
-            PROPERTIES TIMEOUT 15)
+            PROPERTIES TIMEOUT 15 ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/unconfigured-input")
     endforeach()
     add_test(NAME lilygo-ui-keyboard-mapping
         COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_keyboard_mapping.sh"

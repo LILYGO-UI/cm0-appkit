@@ -201,7 +201,7 @@ if(NOT TARGET lvgl)
     message(STATUS
         "LilyGoUI: using LVGL ${_cm0_lvgl_version} from ${_cm0_lvgl_provider}")
     message(STATUS "LilyGoUI: platform ${LILYGO_UI_PLATFORM}, distribution ${LILYGO_UI_TARGET_OS}, backend ${LILYGO_UI_DISPLAY_BACKEND}, renderer ${LILYGO_UI_RENDERER}, color depth ${LILYGO_UI_COLOR_DEPTH}")
-    target_include_directories(lvgl PUBLIC "${_cm0_appkit_dir}/include")
+    target_include_directories(lvgl PUBLIC "${_cm0_appkit_dir}/include" PRIVATE "${_cm0_appkit_dir}/src")
     target_compile_definitions(lvgl PUBLIC
         LILYGO_UI_PLATFORM_K230=$<STREQUAL:${LILYGO_UI_PLATFORM},k230>
         LILYGO_UI_USE_DRM=$<STREQUAL:${LILYGO_UI_DISPLAY_BACKEND},drm>
@@ -210,24 +210,32 @@ if(NOT TARGET lvgl)
         LILYGO_UI_USE_OPENGLES=$<STREQUAL:${LILYGO_UI_RENDERER},opengles>
         LILYGO_UI_USE_NANOVG=$<STREQUAL:${LILYGO_UI_RENDERER},nanovg>)
 
+    find_program(_cm0_patch_executable patch REQUIRED)
+    set(_cm0_patches
+        "${_cm0_appkit_dir}/patches/lvgl-9.5.0-keypad-consume.patch"
+        "${_cm0_appkit_dir}/patches/lvgl-9.5.0-ime-shortcut.patch"
+        "${_cm0_appkit_dir}/patches/lvgl-9.5.0-shift-sdl.patch")
     if(NOT CM0_SIMULATOR)
-        find_program(_cm0_patch_executable patch REQUIRED)
-        set(_cm0_drm_patches
+        list(APPEND _cm0_patches
             "${_cm0_appkit_dir}/patches/lvgl-9.5.0-evdev-sync.patch"
-            "${_cm0_appkit_dir}/patches/lvgl-9.5.0-keyboard.patch")
+            "${_cm0_appkit_dir}/patches/lvgl-9.5.0-keyboard.patch"
+            "${_cm0_appkit_dir}/patches/lvgl-9.5.0-ime-evdev.patch"
+            "${_cm0_appkit_dir}/patches/lvgl-9.5.0-shift-evdev.patch")
         if(LILYGO_UI_DISPLAY_BACKEND STREQUAL "drm")
-            list(APPEND _cm0_drm_patches
+            list(APPEND _cm0_patches
                 "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-recovery.patch"
                 "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-software-rotation.patch")
             set(_lilygo_ui_staging_patch
                 "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-staging.patch")
             set(_lilygo_ui_plane_reset_patch
                 "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-plane-rotation-reset.patch")
+            set(_lilygo_ui_scanout_patch
+                "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-scanout.patch")
             # Profile patches extend the software DRM hunks. Remove these
             # known top patches in reverse order before validating their
             # prerequisites so repeated configuration remains supported.
             foreach(_lilygo_ui_profile_patch IN ITEMS
-                    "${_lilygo_ui_plane_reset_patch}" "${_lilygo_ui_staging_patch}")
+                    "${_lilygo_ui_plane_reset_patch}" "${_lilygo_ui_staging_patch}" "${_lilygo_ui_scanout_patch}")
                 execute_process(
                     COMMAND "${_cm0_patch_executable}" -p1 --reverse --force
                             --dry-run --silent -i "${_lilygo_ui_profile_patch}"
@@ -246,55 +254,59 @@ if(NOT TARGET lvgl)
                     endif()
                 endif()
             endforeach()
+            list(APPEND _cm0_patches "${_lilygo_ui_scanout_patch}")
             if(LILYGO_UI_PLATFORM STREQUAL "k230")
-                list(APPEND _cm0_drm_patches "${_lilygo_ui_staging_patch}"
+                list(APPEND _cm0_patches "${_lilygo_ui_staging_patch}"
                     "${_lilygo_ui_plane_reset_patch}")
             endif()
         endif()
         if(_lilygo_ui_gpu)
-            list(APPEND _cm0_drm_patches
+            list(APPEND _cm0_patches
                 "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-egl.patch"
                 "${_cm0_appkit_dir}/patches/lvgl-9.5.0-gles2-shaders.patch"
                 "${_cm0_appkit_dir}/patches/lvgl-9.5.0-drm-handoff.patch")
             target_compile_definitions(lvgl PUBLIC LILYGO_UI_HAS_DRM_HANDOFF=1)
         endif()
         if(LILYGO_UI_RENDERER STREQUAL "nanovg")
-            list(APPEND _cm0_drm_patches
+            list(APPEND _cm0_patches
                 "${_cm0_appkit_dir}/patches/lvgl-9.5.0-nanovg-drm.patch")
         endif()
-        foreach(_cm0_drm_patch IN LISTS _cm0_drm_patches)
+    endif()
+    foreach(_cm0_patch IN LISTS _cm0_patches)
+        execute_process(
+            COMMAND "${_cm0_patch_executable}" -p1 --forward --batch --dry-run
+                    --silent -i "${_cm0_patch}"
+            WORKING_DIRECTORY "${_cm0_lvgl_source_dir}"
+            RESULT_VARIABLE _cm0_patch_dry_run_result
+            OUTPUT_QUIET
+            ERROR_QUIET)
+        if(_cm0_patch_dry_run_result EQUAL 0)
             execute_process(
-                COMMAND "${_cm0_patch_executable}" -p1 --forward --batch --dry-run
-                        --silent -i "${_cm0_drm_patch}"
+                COMMAND "${_cm0_patch_executable}" -p1 --forward --batch
+                        --silent -i "${_cm0_patch}"
                 WORKING_DIRECTORY "${_cm0_lvgl_source_dir}"
-                RESULT_VARIABLE _cm0_patch_dry_run_result
-                OUTPUT_QUIET
-                ERROR_QUIET)
-            if(_cm0_patch_dry_run_result EQUAL 0)
-                execute_process(
-                    COMMAND "${_cm0_patch_executable}" -p1 --forward --batch
-                            --silent -i "${_cm0_drm_patch}"
-                    WORKING_DIRECTORY "${_cm0_lvgl_source_dir}"
-                    RESULT_VARIABLE _cm0_patch_result
-                    ERROR_VARIABLE _cm0_patch_error)
-                if(NOT _cm0_patch_result EQUAL 0)
-                    message(FATAL_ERROR
-                        "Cannot apply CM0 LVGL DRM patch: ${_cm0_patch_error}")
-                endif()
-            else()
-                execute_process(
-                    COMMAND "${_cm0_patch_executable}" -p1 --reverse --force --dry-run
-                            --silent -i "${_cm0_drm_patch}"
-                    WORKING_DIRECTORY "${_cm0_lvgl_source_dir}"
-                    RESULT_VARIABLE _cm0_patch_reverse_result
-                    OUTPUT_QUIET ERROR_QUIET)
-                if(NOT _cm0_patch_reverse_result EQUAL 0)
-                    message(FATAL_ERROR
-                        "LVGL source is incompatible with ${_cm0_drm_patch}. "
-                        "Use a clean LVGL 9.5.0 source tree.")
-                endif()
+                RESULT_VARIABLE _cm0_patch_result
+                ERROR_VARIABLE _cm0_patch_error)
+            if(NOT _cm0_patch_result EQUAL 0)
+                message(FATAL_ERROR
+                    "Cannot apply LVGL patch: ${_cm0_patch_error}")
             endif()
-        endforeach()
+        else()
+            execute_process(
+                COMMAND "${_cm0_patch_executable}" -p1 --reverse --force --dry-run
+                        --silent -i "${_cm0_patch}"
+                WORKING_DIRECTORY "${_cm0_lvgl_source_dir}"
+                RESULT_VARIABLE _cm0_patch_reverse_result
+                OUTPUT_QUIET ERROR_QUIET)
+            if(NOT _cm0_patch_reverse_result EQUAL 0)
+                message(FATAL_ERROR
+                    "LVGL source is incompatible with ${_cm0_patch}. "
+                    "Use a clean LVGL 9.5.0 source tree.")
+            endif()
+        endif()
+    endforeach()
+
+    if(NOT CM0_SIMULATOR)
 
         if(LILYGO_UI_DISPLAY_BACKEND STREQUAL "drm")
             set(_cm0_drm_source
@@ -464,12 +476,21 @@ function(_cm0_ensure_app_runtime)
     add_library(LilyGoCM0AppKit::Input ALIAS cm0_input)
     add_library(LilyGoUI::Input ALIAS cm0_input)
 
-    add_library(cm0_app_runtime STATIC "${_cm0_appkit_dir}/src/runtime.cpp")
+    add_library(lilygo_ui_control STATIC "${_cm0_appkit_dir}/src/control.cpp" "${_cm0_appkit_dir}/src/control_capture.cpp")
+    target_compile_features(lilygo_ui_control PUBLIC cxx_std_17)
+    target_include_directories(lilygo_ui_control PUBLIC "${_cm0_appkit_dir}/include")
+    target_link_libraries(lilygo_ui_control PUBLIC lvgl)
+    add_library(LilyGoUI::Control ALIAS lilygo_ui_control)
+
+    add_library(cm0_app_runtime STATIC
+        "${_cm0_appkit_dir}/src/runtime.cpp"
+        "${_cm0_appkit_dir}/src/pinyin_dictionary.cpp"
+        "${_cm0_appkit_dir}/src/pinyin_input.cpp")
     target_include_directories(cm0_app_runtime PUBLIC
         "${_cm0_appkit_dir}/include")
     target_compile_features(cm0_app_runtime PUBLIC cxx_std_17)
     target_compile_options(cm0_app_runtime PRIVATE -Wall -Wextra -Wpedantic)
-    target_link_libraries(cm0_app_runtime PUBLIC cm0_status_bar cm0_input)
+    target_link_libraries(cm0_app_runtime PUBLIC cm0_status_bar cm0_input lilygo_ui_control)
     if(CM0_SIMULATOR)
         target_compile_definitions(cm0_app_runtime PRIVATE CM0_APP_SIMULATOR=1)
     endif()

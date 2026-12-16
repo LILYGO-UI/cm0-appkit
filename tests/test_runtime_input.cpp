@@ -2,6 +2,7 @@
 // the implementation keeps these details out of the public SDK API; the
 // runtime archive supplies its dependencies without extracting runtime.cpp.
 #include <cm0/input.h>
+#include <src/drivers/sdl/lv_sdl_private.h>
 
 static lv_indev_t *create_test_keyboard(bool *present);
 #define cm0_input_create_keyboard create_test_keyboard
@@ -13,6 +14,7 @@ static lv_indev_t *create_test_keyboard(bool *present);
 #include <algorithm>
 #include <vector>
 #include <fstream>
+#include <filesystem>
 
 static bool keyboard_available = false;
 static unsigned keyboard_open_attempts = 0;
@@ -389,6 +391,327 @@ static void press_key(InputFixture &fixture, uint32_t key) {
   lv_indev_read(fixture.state.keyboard);
   keyboard_sample_state = LV_INDEV_STATE_RELEASED;
   lv_indev_read(fixture.state.keyboard);
+}
+
+class PinyinPreferences {
+ public:
+  explicit PinyinPreferences(const char *method = "pinyin") {
+    char name[] = "/tmp/lilygo-pinyin-XXXXXX";
+    assert(mkdtemp(name));
+    dir = name;
+    std::filesystem::create_directory(dir / "lilygo-ui");
+    std::ofstream(dir / "lilygo-ui/input-method") << method << '\n';
+    auto table = dir / "pinyin-v1.tsv";
+    std::ofstream(table) << "LILYGO_PINYIN_1\n"
+        "ni\tni\t你\nni\tni\t拟\nni\tni\t尼\nni\tni\t呢\n"
+        "nihao\tni'hao\t你好\nshijie\tshi'jie\t世界\n"
+        "xian\txian\t先\nxian\txi'an\t西安\n";
+    const char *installed = std::getenv("LILYGO_UI_TEST_PINYIN_TABLE");
+    setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+    setenv("LILYGO_UI_PINYIN_DICTIONARY", installed ? installed : table.c_str(), 1);
+  }
+  ~PinyinPreferences() { std::filesystem::remove_all(dir); }
+  std::filesystem::path dir;
+};
+
+static void verify_pinyin() {
+  PinyinPreferences preferences;
+  InputFixture fixture;
+  auto *field = lv_textarea_create(lv_screen_active());
+  lv_textarea_set_one_line(field, true);
+  auto *kb = lv_keyboard_create(lv_screen_active());
+  lv_keyboard_set_textarea(kb, field);
+  unsigned ready = 0, cancelled = 0;
+  auto count = [](lv_event_t *e) { ++*static_cast<unsigned *>(lv_event_get_user_data(e)); };
+  lv_obj_add_event_cb(kb, count, LV_EVENT_READY, &ready);
+  lv_obj_add_event_cb(kb, count, LV_EVENT_CANCEL, &cancelled);
+  lv_group_focus_obj(field);
+  lv_obj_update_layout(field);
+  auto text = [&] { return std::string(lv_textarea_get_text(field)); };
+  auto compose = [&](std::string_view keys) { for (char key : keys) press_key(fixture, key); };
+  compose("nihaoshijie");
+  assert(text().empty() && fixture.state.ime.field() == field);
+  press_key(fixture, ' ');
+  assert(text() == "你好" && fixture.state.ime.field() == field);
+  press_key(fixture, '1');
+  assert(text() == "你好世界" && !fixture.state.ime.field());
+  compose("xi'an ");
+  assert(text() == "你好世界西安");
+  compose("nix");
+  press_key(fixture, LV_KEY_BACKSPACE);
+  press_key(fixture, LV_KEY_RIGHT);
+  press_key(fixture, '1'); // fourth candidate on a 480px display
+  assert(text() == "你好世界西安呢");
+  compose("ascii");
+  press_key(fixture, LV_KEY_ENTER);
+  assert(text() == "你好世界西安呢ascii" && ready == 0);
+  press_key(fixture, LV_KEY_ENTER);
+  assert(ready == 1);
+  compose("ni");
+  press_key(fixture, LV_KEY_ESC);
+  assert(!fixture.state.ime.field() && !cancelled && fixture.running);
+  assert(lv_group_get_focused(fixture.group) == field);
+  lv_textarea_set_text(field, "");
+  lv_textarea_set_password_mode(field, true);
+  compose("nihao");
+  assert(text() == "nihao" && !fixture.state.ime.field());
+  lv_textarea_set_password_mode(field, false);
+  lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_NUMBER);
+  compose("n");
+  assert(text() == "nihaon");
+  lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
+  lv_textarea_set_accepted_chars(field, "in");
+  compose("i");
+  assert(text() == "nihaoni");
+  lv_textarea_set_accepted_chars(field, nullptr);
+  compose("ni");
+  auto *second = lv_textarea_create(lv_screen_active());
+  lv_group_focus_obj(second);
+  assert(!fixture.state.ime.field());
+  compose("ni");
+  lv_obj_delete(second);
+  assert(!fixture.state.ime.field());
+}
+
+static void sdl_type(const char *text) {
+  SDL_Event e{};
+  e.type = SDL_TEXTINPUT;
+  SDL_strlcpy(e.text.text, text, sizeof(e.text.text));
+  lv_sdl_keyboard_handler(&e);
+}
+
+static void sdl_key(uint32_t type, SDL_Scancode code, SDL_Keycode sym,
+                    SDL_Keymod mods = KMOD_NONE, bool repeat = false) {
+  SDL_Event e{};
+  e.type = type;
+  e.key.keysym.scancode = code;
+  e.key.keysym.sym = sym;
+  e.key.keysym.mod = mods;
+  e.key.repeat = repeat;
+  lv_sdl_keyboard_handler(&e);
+}
+
+static void verify_shift_language_switch() {
+  PinyinPreferences preferences("direct");
+  InputFixture fixture(false);
+  attach_keyboard(&fixture.state, lv_sdl_keyboard_create(), false);
+  auto *field = lv_textarea_create(lv_screen_active());
+  auto *other = lv_textarea_create(lv_screen_active());
+  lv_group_focus_obj(field);
+  lv_obj_update_layout(field);
+  input_housekeeping(fixture.timer);
+  auto language = [&] {
+    auto *button = lv_obj_find_by_name(fixture.state.ime.panel(), "pinyin_mode_switch");
+    assert(button);
+    return std::string_view(lv_label_get_text(lv_obj_get_child(button, 0)));
+  };
+  sdl_key(SDL_KEYDOWN, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT, KMOD_LSHIFT);
+  sdl_key(SDL_KEYDOWN, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT, KMOD_LSHIFT, true);
+  assert(language() == "EN");
+  sdl_key(SDL_KEYUP, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT);
+  assert(language() == "中" && !*lv_textarea_get_text(field));
+  sdl_type("ni");
+  sdl_key(SDL_KEYDOWN, SDL_SCANCODE_RSHIFT, SDLK_RSHIFT, KMOD_RSHIFT);
+  assert(fixture.state.ime.field() == field);
+  sdl_key(SDL_KEYUP, SDL_SCANCODE_RSHIFT, SDLK_RSHIFT);
+  assert(language() == "EN" && !strcmp(lv_textarea_get_text(field), "ni"));
+
+  sdl_key(SDL_KEYDOWN, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT, KMOD_LSHIFT);
+  sdl_key(SDL_KEYDOWN, SDL_SCANCODE_A, SDLK_a, KMOD_LSHIFT);
+  sdl_type("A");
+  sdl_key(SDL_KEYUP, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT);
+  sdl_key(SDL_KEYUP, SDL_SCANCODE_A, SDLK_a);
+  assert(language() == "EN" && !strcmp(lv_textarea_get_text(field), "niA"));
+
+  lv_group_focus_obj(other);
+  sdl_key(SDL_KEYDOWN, SDL_SCANCODE_RSHIFT, SDLK_RSHIFT, KMOD_RSHIFT);
+  sdl_key(SDL_KEYDOWN, SDL_SCANCODE_TAB, SDLK_TAB, KMOD_RSHIFT);
+  sdl_key(SDL_KEYUP, SDL_SCANCODE_TAB, SDLK_TAB, KMOD_RSHIFT);
+  sdl_key(SDL_KEYUP, SDL_SCANCODE_RSHIFT, SDLK_RSHIFT);
+  assert(lv_group_get_focused(fixture.group) == field && language() == "EN");
+
+  sdl_key(SDL_KEYDOWN, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT, KMOD_LSHIFT);
+  lv_group_focus_obj(other);
+  sdl_key(SDL_KEYUP, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT);
+  input_housekeeping(fixture.timer);
+  assert(language() == "EN");
+  sdl_key(SDL_KEYDOWN, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT, KMOD_LSHIFT);
+  SDL_Event lost{};
+  lost.type = SDL_WINDOWEVENT;
+  lost.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+  lv_sdl_keyboard_handler(&lost);
+  sdl_key(SDL_KEYUP, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT);
+  assert(language() == "EN");
+  lv_textarea_set_password_mode(other, true);
+  sdl_key(SDL_KEYDOWN, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT, KMOD_LSHIFT);
+  sdl_key(SDL_KEYUP, SDL_SCANCODE_LSHIFT, SDLK_LSHIFT);
+  lv_textarea_set_password_mode(other, false);
+  input_housekeeping(fixture.timer);
+  assert(language() == "EN");
+}
+
+// Exercise the native SDL shortcut with the same driver and Runtime used by
+// the simulator, without a window or a host OS input-method dependency.
+static void verify_live_language_switch() {
+  PinyinPreferences preferences("direct");
+  InputFixture fixture(false);
+  attach_keyboard(&fixture.state, lv_sdl_keyboard_create(), false);
+  auto *field = lv_textarea_create(lv_screen_active());
+  lv_textarea_set_one_line(field, true);
+  auto *other = lv_textarea_create(lv_screen_active());
+  lv_group_focus_obj(field);
+  lv_obj_update_layout(field);
+  input_housekeeping(fixture.timer);
+  unsigned ready = 0;
+  lv_obj_add_event_cb(field, [](lv_event_t *e) { ++*static_cast<unsigned *>(lv_event_get_user_data(e)); },
+                      LV_EVENT_READY, &ready);
+  auto space = [](uint32_t event, bool repeat = false) {
+    sdl_key(event, SDL_SCANCODE_SPACE, SDLK_SPACE, KMOD_CTRL, repeat);
+  };
+  auto toggle = [&] {
+    space(SDL_KEYDOWN);
+    sdl_type(" "); // some SDL backends also send a text event for the chord
+    space(SDL_KEYDOWN, true);
+    sdl_type(" ");
+    space(SDL_KEYUP);
+  };
+  sdl_type("A!");
+  lv_textarea_set_cursor_pos(field, 1);
+  toggle();
+  assert(lv_textarea_get_cursor_pos(field) == 1 && !strcmp(lv_textarea_get_text(field), "A!"));
+  sdl_type("nihao ");
+  sdl_type("li");
+  assert(!strcmp(lv_textarea_get_text(field), "A你好!") && fixture.state.ime.field() == field);
+  toggle(); // convert the pending spelling to Latin at the existing cursor
+  sdl_type("ly");
+  assert(!strcmp(lv_textarea_get_text(field), "A你好lily!") && ready == 0);
+  assert(lv_group_get_focused(fixture.group) == field);
+  assert(!cm0_input_toggle_language(other));
+  assert(cm0_input_toggle_language(field));
+  lv_group_focus_obj(other);
+  sdl_type("ni ");
+  assert(!strcmp(lv_textarea_get_text(other), "你")); // session mode follows focus
+  std::string saved;
+  std::ifstream(preferences.dir / "lilygo-ui/input-method") >> saved;
+  assert(saved == "direct");
+  lv_textarea_set_password_mode(other, true);
+  input_housekeeping(fixture.timer);
+  assert(!cm0_input_toggle_language(other) && lv_obj_has_flag(fixture.state.ime.panel(), LV_OBJ_FLAG_HIDDEN));
+  sdl_type("ni");
+  assert(!strcmp(lv_textarea_get_text(other), "你ni"));
+  lv_textarea_set_password_mode(other, false);
+  lv_textarea_set_accepted_chars(other, "0123456789");
+  assert(!cm0_input_toggle_language(other));
+  lv_textarea_set_accepted_chars(other, nullptr);
+  auto *private_group = lv_group_create();
+  lv_indev_set_group(fixture.state.keyboard, private_group);
+  assert(!cm0_input_toggle_language(other));
+  lv_indev_set_group(fixture.state.keyboard, fixture.group);
+  lv_group_delete(private_group);
+  // A changed Settings default takes effect even after a local toggle. An
+  // unchanged file does not overwrite the session mode on each poll.
+  assert(cm0_input_toggle_language(other)); // direct
+  std::ofstream(preferences.dir / "lilygo-ui/input-method") << "pinyin\n";
+  lv_tick_inc(1100);
+  input_housekeeping(fixture.timer);
+  sdl_type("ni");
+  assert(fixture.state.ime.field() == other);
+  std::ofstream(preferences.dir / "lilygo-ui/input-method") << "direct\n";
+  lv_tick_inc(1100);
+  input_housekeeping(fixture.timer);
+  sdl_type(" n"); // complete the pending word, then apply the new default
+  assert(!strcmp(lv_textarea_get_text(other), "你ni你n") && !fixture.state.ime.field());
+}
+
+static void tap_center(InputFixture &fixture, lv_obj_t *button) {
+  lv_obj_update_layout(button);
+  lv_area_t area;
+  lv_obj_get_coords(button, &area);
+  lv_indev_data_t sample{};
+  sample.point = {(area.x1 + area.x2) / 2, (area.y1 + area.y2) / 2};
+  auto *pointer = lv_indev_create();
+  lv_indev_set_type(pointer, LV_INDEV_TYPE_POINTER);
+  lv_indev_set_user_data(pointer, &sample);
+  lv_indev_set_read_cb(pointer, [](lv_indev_t *in, lv_indev_data_t *out) {
+    *out = *static_cast<lv_indev_data_t *>(lv_indev_get_user_data(in));
+  });
+  lv_indev_add_event_cb(pointer, pointer_focus_event, LV_EVENT_PRESSED, &fixture.state);
+  sample.state = LV_INDEV_STATE_PRESSED;
+  lv_indev_read(pointer);
+  sample.state = LV_INDEV_STATE_RELEASED;
+  lv_indev_read(pointer);
+  lv_indev_delete(pointer);
+}
+
+static void verify_touch_pinyin() {
+  PinyinPreferences preferences;
+  InputFixture fixture(false);
+  auto *field = lv_textarea_create(lv_screen_active());
+  auto *kb = lv_keyboard_create(lv_screen_active());
+  lv_keyboard_set_textarea(kb, field);
+  lv_group_focus_obj(field);
+  lv_obj_update_layout(field);
+  input_housekeeping(fixture.timer);
+  auto tap_key = [&](const char *key) {
+    for (uint32_t id = 0; const char *label = lv_buttonmatrix_get_button_text(kb, id); ++id) {
+      if (!strcmp(label, key)) {
+        lv_buttonmatrix_set_selected_button(kb, id);
+        lv_obj_send_event(kb, LV_EVENT_VALUE_CHANGED, nullptr);
+        return;
+      }
+    }
+    assert(false && "key missing from default keyboard");
+  };
+  tap_key("n"); tap_key("i");
+  assert(fixture.state.ime.field() == field && !*lv_textarea_get_text(field));
+  auto *matrix = lv_obj_get_child(fixture.state.ime.panel(), 1);
+  assert(lv_obj_get_group(matrix) == nullptr);
+  assert(!strcmp(lv_buttonmatrix_get_button_text(matrix, 2), "2 拟"));
+  tap_center(fixture, matrix); // second candidate is at the center
+  assert(!strcmp(lv_textarea_get_text(field), "拟"));
+  assert(lv_group_get_focused(fixture.group) == field);
+  tap_key("n"); tap_key("i"); tap_key(" ");
+  assert(!strcmp(lv_textarea_get_text(field), "拟你"));
+  tap_key("n"); tap_key(LV_SYMBOL_BACKSPACE);
+  assert(!fixture.state.ime.field());
+  auto *mode = lv_obj_find_by_name(fixture.state.ime.panel(), "pinyin_mode_switch");
+  assert(mode && !lv_obj_get_group(mode));
+  auto language = [&] { return std::string(lv_label_get_text(lv_obj_get_child(mode, 0))); };
+  assert(language() == "中");
+  tap_key("b");
+  tap_center(fixture, mode);
+  assert(language() == "EN" && !fixture.state.ime.field());
+  tap_key("a");
+  assert(!strcmp(lv_textarea_get_text(field), "拟你ba"));
+  tap_center(fixture, mode); // compact idle switch
+  assert(language() == "中" && lv_group_get_focused(fixture.group) == field);
+  tap_key("n");
+  lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+  input_housekeeping(fixture.timer);
+  assert(!fixture.state.ime.field());
+  lv_obj_remove_flag(kb, LV_OBJ_FLAG_HIDDEN);
+  input_housekeeping(fixture.timer);
+  tap_key("n");
+  lv_keyboard_set_textarea(kb, nullptr);
+  input_housekeeping(fixture.timer);
+  assert(!fixture.state.ime.field());
+}
+
+static void verify_pinyin_fallback() {
+  PinyinPreferences preferences("direct");
+  auto direct = [] {
+    InputFixture fixture;
+    auto *field = lv_textarea_create(lv_screen_active());
+    lv_obj_update_layout(field);
+    lv_group_focus_obj(field);
+    press_key(fixture, 'n'); press_key(fixture, 'i');
+    assert(!strcmp(lv_textarea_get_text(field), "ni") && !fixture.state.ime.field());
+    if (!fixture.state.ime.panel()) assert(!cm0_input_toggle_language(field));
+  };
+  direct();
+  std::ofstream(preferences.dir / "lilygo-ui/input-method") << "pinyin\n";
+  setenv("LILYGO_UI_PINYIN_DICTIONARY", (preferences.dir / "missing").c_str(), 1);
+  direct();
 }
 
 static lv_obj_t *plain_control(lv_obj_t *parent, int x, int y) {
@@ -1088,6 +1411,16 @@ int main(int argc, char **argv) {
     verify_scan_completion();
   else if (strcmp(argv[1], "keyboard") == 0)
     verify_keyboard_isolation();
+  else if (strcmp(argv[1], "pinyin") == 0)
+    verify_pinyin();
+  else if (strcmp(argv[1], "pinyin-touch") == 0)
+    verify_touch_pinyin();
+  else if (strcmp(argv[1], "pinyin-switch") == 0)
+    verify_live_language_switch();
+  else if (strcmp(argv[1], "pinyin-shift") == 0)
+    verify_shift_language_switch();
+  else if (strcmp(argv[1], "pinyin-fallback") == 0)
+    verify_pinyin_fallback();
   else if (strcmp(argv[1], "scroll") == 0)
     verify_scroll_position();
   else if (strcmp(argv[1], "enter") == 0)

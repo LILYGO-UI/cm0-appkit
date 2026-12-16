@@ -44,8 +44,9 @@ check.
 AppKit's patched evdev driver maps navigation and editing keys to the LVGL
 `LV_KEY_*` constants. Printable letters, digits, space, and standard US
 punctuation keys are delivered as characters. Shift and Caps Lock affect
-letters and punctuation. Ctrl, Alt, Meta, and Fn are consumed by the driver
-until a modifier contract is added to the public API.
+letters and punctuation. Tapping either Shift key by itself or pressing Ctrl+Space
+requests an input language switch in the focused editor. Other Ctrl combinations, Alt, Meta and Fn retain the existing
+driver mappings.
 
 Applications must use `cm0_app_run` and consume the default
 `LilyGoUI::Runtime` input group. AppKit owns keyboard creation, hotplug,
@@ -75,8 +76,8 @@ software-keyboard suppression. Applications may register business-level
 - Enter activates buttons and clickable cards. It submits an active one-line
   textarea and emits `LV_EVENT_READY`; applications should connect that event
   to their submit command.
-- A focused textarea receives letters, numbers, punctuation, and editing keys
-  directly.
+- A focused textarea uses direct input by default. The optional Pinyin method
+  below composes lowercase text before committing a selected candidate.
 - Escape cancels an active editor and restores the enclosing focus scope.
   Escape from an ordinary control exits the application.
 - Existing software-keyboard `READY` and `CANCEL` callbacks continue to work.
@@ -89,6 +90,47 @@ scrollable content areas for keyboard browsing. Hidden and disabled ancestor
 subtrees are excluded. Controls created dynamically receive the same behavior
 during runtime housekeeping. Tab leaves native controls whose own key handling
 is active.
+
+## Optional Pinyin input
+
+Settings → Keyboard → Chinese Pinyin sets the current user’s default input
+language. The choice is stored as `direct` (default) or `pinyin` on the
+first line of `$XDG_CONFIG_HOME/lilygo-ui/input-method`, falling back to
+`$HOME/.config/lilygo-ui/input-method` when XDG_CONFIG_HOME is unset or relative.
+The `lilygo-ui-pinyin` runtime installs `/usr/share/lilygo-ui/input-methods/pinyin-v1.tsv`.
+For simulator testing, set `LILYGO_UI_PINYIN_DICTIONARY` to the generated table.
+Each running app checks the default about once a second while an eligible editor
+is active. A changed default takes effect after the current spelling is finished.
+Restart to use a replacement for an already mapped dictionary. A missing table
+or unrecognized format leaves direct input available.
+
+Tap either **Shift** key to switch in place on a physical or SDL keyboard.
+The switch happens on release when Shift was the only key held and the same
+editor has focus. Shift+A types an uppercase A and Shift+Tab moves focus backward.
+You can also press **Ctrl+Space** or tap the **中 / EN** button next to the textarea. The label shows the current
+language. Changing to English commits pending Pinyin letters at the cursor as
+Latin text. The session selection follows focus between ordinary textareas in
+that app. Settings continues to supply the default for other apps and launches.
+Password, character-filtered and numeric fields use direct input.
+
+Standard textareas acquire this behavior through `cm0_app_run`. For an app's own
+language button, keep focus on the textarea and call
+`cm0_input_toggle_language(textarea)` from `<cm0/input.h>` on the LVGL thread.
+Its return value indicates whether the focused field accepted the switch.
+
+The default keypad group and the standard LVGL software keyboard feed the same
+composition. Type `nihao` and press Space for 你好. Tap a candidate or press its
+number to choose it. Left/Right page through candidates. Backspace edits the
+preedit, Escape discards it, and Enter commits the raw spelling. Pressing Enter
+again invokes the normal editor action. For an unlisted phrase, a selection
+commits the longest known prefix and leaves the remaining syllables in preedit.
+An apostrophe can mark a syllable boundary, for example `xi'an` for 西安.
+
+Only committed text enters the textarea, including its normal validation and
+value-change callbacks. Focus loss, field deletion and keyboard disconnection
+discard unfinished composition. Apps that take over a private keypad group
+retain their original input handling. The language button and candidate bar
+keep focus on the editor.
 
 ## Runtime takeover and modal views
 

@@ -28,6 +28,11 @@ bool cm0_input_keyboard_present(void);
  * false for the SDL simulator's host keyboard. */
 bool cm0_input_hardware_keyboard_present(void);
 
+/* Toggle Chinese Pinyin / English direct input for the running application.
+ * Call on the LVGL thread with the focused, unrestricted textarea. Returns
+ * true if switched. Switching to English commits pending spelling as Latin. */
+bool cm0_input_toggle_language(lv_obj_t *textarea);
+
 /* Confine runtime keyboard navigation to this subtree while it is visible.
  * Use on modal overlays/full-screen detail views. Hide or delete the object
  * to restore the enclosing focus scope. The frontmost visible scope wins. */

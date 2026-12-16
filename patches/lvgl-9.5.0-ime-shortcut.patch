@@ -1,0 +1,47 @@
+--- a/src/misc/lv_event.h
++++ b/src/misc/lv_event.h
+@@ -121,4 +121,5 @@
+ #endif /*LV_USE_TRANSLATION*/
+ 
++    LV_EVENT_LILYGO_INPUT_METHOD_TOGGLE, /**< AppKit input language request. Set the bool parameter when handled. */
+     LV_EVENT_LAST,                 /** Number of default events */
+ 
+--- a/src/drivers/sdl/lv_sdl_keyboard.c
++++ b/src/drivers/sdl/lv_sdl_keyboard.c
+@@ -25,4 +25,5 @@
+     char buf[KEYBOARD_BUFFER_SIZE];
+     bool dummy_read;
++    bool ime_space_down;
+ } lv_sdl_keyboard_t;
+ 
+@@ -111,4 +112,5 @@
+     switch(event->type) {
+         case SDL_KEYDOWN:
++        case SDL_KEYUP:
+             win_id = event->key.windowID;
+             break;
+@@ -135,5 +137,23 @@
+     lv_sdl_keyboard_t * dsc = lv_indev_get_driver_data(indev);
+ 
+-    /* We only care about SDL_KEYDOWN and SDL_TEXTINPUT events */
++    /* Consume the entire Ctrl+Space stroke only if the editor handled it. */
++    if(event->type == SDL_KEYUP) {
++        if(event->key.keysym.sym == SDLK_SPACE) dsc->ime_space_down = false;
++        return;
++    }
++    if(event->type == SDL_KEYDOWN && event->key.keysym.sym == SDLK_SPACE) {
++        if(event->key.repeat && dsc->ime_space_down) return;
++        if(!event->key.repeat) {
++            dsc->ime_space_down = false;
++            if(event->key.keysym.mod & KMOD_CTRL) {
++                bool handled = false;
++                lv_indev_send_event(indev, LV_EVENT_LILYGO_INPUT_METHOD_TOGGLE, &handled);
++                dsc->ime_space_down = handled;
++                if(handled) return;
++            }
++        }
++    }
++    if(event->type == SDL_TEXTINPUT && dsc->ime_space_down && lv_strcmp(event->text.text, " ") == 0) return;
++
+     switch(event->type) {
+         case SDL_KEYDOWN: {                     /*Button press*/

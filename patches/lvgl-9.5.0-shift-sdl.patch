@@ -1,0 +1,67 @@
+--- a/src/drivers/sdl/lv_sdl_keyboard.c
++++ b/src/drivers/sdl/lv_sdl_keyboard.c
+@@ -14,4 +14,5 @@
+ #include "../../misc/lv_text_private.h"
+ #include "lv_sdl_private.h"
++#include "shift_tap.h"
+ 
+ /*********************
+@@ -23,4 +24,5 @@
+  **********************/
+ typedef struct {
++    lilygo_shift_tap_t shift_tap;
+     char buf[KEYBOARD_BUFFER_SIZE];
+     bool dummy_read;
+@@ -107,4 +109,22 @@
+ }
+ 
++static void sdl_shift_key(lv_indev_t * indev, const SDL_KeyboardEvent * key)
++{
++    lv_sdl_keyboard_t * dsc = lv_indev_get_driver_data(indev);
++    SDL_Scancode code = key->keysym.scancode;
++    if(code == SDL_SCANCODE_UNKNOWN) code = SDL_GetScancodeFromKey(key->keysym.sym);
++    const void * target = NULL;
++    if(code == SDL_SCANCODE_LSHIFT || code == SDL_SCANCODE_RSHIFT) {
++        SDL_Keymod other_shift = code == SDL_SCANCODE_LSHIFT ? KMOD_RSHIFT : KMOD_LSHIFT;
++        if(!(key->keysym.mod & (other_shift | KMOD_CTRL | KMOD_ALT | KMOD_GUI | KMOD_MODE)))
++            target = lv_group_get_focused(lv_indev_get_group(indev));
++    }
++    int value = key->type == SDL_KEYUP ? 0 : (key->repeat ? 2 : 1);
++    if(lilygo_shift_tap_key(&dsc->shift_tap, code, value, target)) {
++        bool handled = false;
++        lv_indev_send_event(indev, LV_EVENT_LILYGO_INPUT_METHOD_TOGGLE, &handled);
++    }
++}
++
+ void lv_sdl_keyboard_handler(SDL_Event * event)
+ {
+@@ -114,4 +134,8 @@
+         case SDL_KEYUP:
+             win_id = event->key.windowID;
++            break;
++        case SDL_WINDOWEVENT:
++            if(event->window.event != SDL_WINDOWEVENT_FOCUS_LOST) return;
++            win_id = event->window.windowID;
+             break;
+         case SDL_TEXTINPUT:
+@@ -135,4 +159,12 @@
+     }
+     if(indev == NULL) return;
++    if(event->type == SDL_WINDOWEVENT) {
++        lv_sdl_keyboard_t * keyboard = lv_indev_get_driver_data(indev);
++        lv_memzero(&keyboard->shift_tap, sizeof(keyboard->shift_tap));
++        keyboard->ime_space_down = false;
++        return;
++    }
++    if(event->type == SDL_KEYDOWN || event->type == SDL_KEYUP)
++        sdl_shift_key(indev, &event->key);
+     lv_sdl_keyboard_t * dsc = lv_indev_get_driver_data(indev);
+ 
+@@ -158,5 +190,6 @@
+     switch(event->type) {
+         case SDL_KEYDOWN: {                     /*Button press*/
+-                const uint32_t ctrl_key = keycode_to_ctrl_key(event->key.keysym.sym);
++                uint32_t ctrl_key = keycode_to_ctrl_key(event->key.keysym.sym);
++                if(event->key.keysym.sym == SDLK_TAB && (event->key.keysym.mod & KMOD_SHIFT)) ctrl_key = LV_KEY_PREV;
+                 if(ctrl_key == '\0')
+                     return;

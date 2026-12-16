@@ -1,0 +1,37 @@
+--- a/src/drivers/evdev/lv_evdev.c
++++ b/src/drivers/evdev/lv_evdev.c
+@@ -26,4 +26,6 @@
+ #include "../../core/lv_global.h"
+ #include "../../misc/lv_types.h"
++#include "../../core/lv_group.h"
++#include "shift_tap.h"
+ #include "../../misc/lv_assert.h"
+ #include "../../misc/lv_math.h"
+@@ -52,4 +54,5 @@
+ 
+ typedef struct {
++    lilygo_shift_tap_t shift_tap;
+     /*Device*/
+     int fd;
+@@ -282,4 +285,15 @@
+ }
+ 
++static void _evdev_shift_key(lv_indev_t * indev, lv_evdev_t * dsc, uint16_t code, int value)
++{
++    const void * target = NULL;
++    if(code == KEY_LEFTSHIFT || code == KEY_RIGHTSHIFT)
++        target = lv_group_get_focused(lv_indev_get_group(indev));
++    if(lilygo_shift_tap_key(&dsc->shift_tap, code, value, target)) {
++        bool handled = false;
++        lv_indev_send_event(indev, LV_EVENT_LILYGO_INPUT_METHOD_TOGGLE, &handled);
++    }
++}
++
+ static void _evdev_async_delete_cb(void * user_data)
+ {
+@@ -391,4 +405,5 @@
+         }
+         else if(in.type == EV_KEY) {
++            if(lv_indev_get_type(indev) == LV_INDEV_TYPE_KEYPAD) _evdev_shift_key(indev, dsc, in.code, in.value);
+             if(lv_indev_get_type(indev) == LV_INDEV_TYPE_KEYPAD && _evdev_ime_shortcut(indev, dsc, in.code, in.value))
+                 continue;

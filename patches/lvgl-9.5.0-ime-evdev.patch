@@ -1,0 +1,39 @@
+--- a/src/drivers/evdev/lv_evdev.c
++++ b/src/drivers/evdev/lv_evdev.c
+@@ -57,4 +57,7 @@
+     ino_t st_ino;
+     lv_evdev_type_t type;
++    bool left_ctrl;
++    bool right_ctrl;
++    bool ime_space_down;
+     /*Config*/
+     bool swap_axes;
+@@ -157,4 +160,21 @@
+ }
+ 
++static bool _evdev_ime_shortcut(lv_indev_t * indev, lv_evdev_t * dsc, uint16_t code, int value)
++{
++    if(code == KEY_LEFTCTRL) dsc->left_ctrl = value != 0;
++    if(code == KEY_RIGHTCTRL) dsc->right_ctrl = value != 0;
++    if(code != KEY_SPACE) return false;
++
++    if(value == 1) {
++        bool handled = false;
++        if(dsc->left_ctrl || dsc->right_ctrl)
++            lv_indev_send_event(indev, LV_EVENT_LILYGO_INPUT_METHOD_TOGGLE, &handled);
++        dsc->ime_space_down = handled;
++    }
++    bool consume = dsc->ime_space_down;
++    if(value == 0) dsc->ime_space_down = false;
++    return consume;
++}
++
+ static void _evdev_read(lv_indev_t * indev, lv_indev_data_t * data)
+ {
+@@ -237,4 +257,6 @@
+         }
+         else if(in.type == EV_KEY) {
++            if(lv_indev_get_type(indev) == LV_INDEV_TYPE_KEYPAD && _evdev_ime_shortcut(indev, dsc, in.code, in.value))
++                continue;
+             if(in.code == BTN_MOUSE || in.code == BTN_TOUCH) {
+                 if(in.value == 0) dsc->state = LV_INDEV_STATE_RELEASED;

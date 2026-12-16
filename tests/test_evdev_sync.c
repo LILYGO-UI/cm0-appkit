@@ -86,6 +86,14 @@ static void lv_indev_gesture_recognizers_set_data(lv_indev_t *indev, lv_indev_da
     ++gesture_results;
 }
 #endif
+/* Shortcut routing is exercised by test_keyboard_mapping.c. */
+static void _evdev_shift_key(lv_indev_t *i, lv_evdev_t *d, uint16_t code, int value) {
+    (void)i; (void)d; (void)code; (void)value;
+}
+static bool _evdev_ime_shortcut(lv_indev_t *i, lv_evdev_t *d, uint16_t code, int value) {
+    (void)i; (void)d; (void)code; (void)value;
+    return false;
+}
 #define read mocked_read
 #include "evdev_read.inc"
 #undef read

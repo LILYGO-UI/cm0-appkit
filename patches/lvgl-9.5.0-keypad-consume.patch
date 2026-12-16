@@ -1,0 +1,12 @@
+--- a/src/indev/lv_indev.c
++++ b/src/indev/lv_indev.c
+@@ -814,6 +814,9 @@
+     i->keypad.last_key = data->key;
+ 
+     lv_indev_send_event(indev_act, LV_EVENT_KEY, NULL);
++    /* A keypad listener can consume this press (including its first sample)
++     * by waiting for release before the focused widget processes the key. */
++    if(i->wait_until_release) return;
+ 
+     lv_group_t * g = i->group;
+ 

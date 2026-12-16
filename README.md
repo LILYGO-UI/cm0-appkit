@@ -217,8 +217,11 @@ documented storage budget. Device applications depend on the shared
 Original images, audio, fonts, and similar media belong under `assets/`.
 Generated LVGL C sources remain under `src/`.
 
-## Physical keyboard
+## Keyboard and Pinyin input
 
+AppKit supports optional offline Pinyin for physical and on-screen keyboards.
+Install `lilygo-ui-pinyin` and tap Shift in a focused text field to switch
+between Pinyin and English. Ctrl+Space and the 中 / EN button also switch languages. Settings → Keyboard selects the default.
 The TCA8418 keyboard input contract, including device boundaries, navigation,
 text entry, modal focus scopes, focus-ring rendering, and validation, is defined
 in [`docs/keyboard-input-contract.md`](docs/keyboard-input-contract.md).

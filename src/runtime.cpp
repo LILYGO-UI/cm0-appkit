@@ -1,4 +1,6 @@
+#include "pinyin_input.h"
 #include <cm0/app.h>
+#include <cm0/control.h>
 #include <cm0/input.h>
 #include <cm0/platform.h>
 #include <cm0/status_bar.h>
@@ -61,6 +63,7 @@ typedef struct app_input_state {
   bool enter_pressed;
   bool space_pressed;
   uint32_t keyboard_scan_at;
+  lilygo::input::PinyinInput ime;
 } app_input_state_t;
 
 static constexpr int32_t kExitGestureMinStartZone = 48;
@@ -121,33 +124,27 @@ static void hide_software_keyboards(lv_obj_t *object, lv_group_t *group) {
   }
 }
 
-static bool send_software_keyboard_event(lv_obj_t *object, lv_obj_t *textarea,
-                                         lv_event_code_t code) {
-  if (!object || !textarea) return false;
-  if (is_software_keyboard(object) &&
-      lv_keyboard_get_textarea(object) == textarea) {
-    lv_obj_send_event(object, code, nullptr);
-    /* The callback may hide or delete the keyboard. Do not walk its former
-     * children after returning from the callback. */
-    return true;
+static lv_obj_t *bound_keyboard(lv_obj_t *object, lv_obj_t *textarea) {
+  if (!object) return nullptr;
+  if (is_software_keyboard(object) && lv_keyboard_get_textarea(object) == textarea) return object;
+  for (uint32_t index = 0; index < lv_obj_get_child_count(object); ++index) {
+    if (auto *keyboard = bound_keyboard(lv_obj_get_child(object, index), textarea)) return keyboard;
   }
-  const uint32_t children = lv_obj_get_child_count(object);
-  for (uint32_t index = 0; index < children; ++index) {
-    if (send_software_keyboard_event(
-            lv_obj_get_child(object, static_cast<int32_t>(index)), textarea,
-            code))
-      return true;
-  }
-  return false;
+  return nullptr;
 }
 
-static bool notify_software_keyboard(lv_obj_t *textarea,
-                                      lv_event_code_t code) {
-  if (!textarea) return false;
-  if (send_software_keyboard_event(lv_screen_active(), textarea, code)) return true;
-  if (send_software_keyboard_event(lv_layer_bottom(), textarea, code)) return true;
-  if (send_software_keyboard_event(lv_layer_top(), textarea, code)) return true;
-  return send_software_keyboard_event(lv_layer_sys(), textarea, code);
+static lv_obj_t *keyboard_for(lv_obj_t *textarea) {
+  if (!textarea) return nullptr;
+  for (auto *layer : {lv_screen_active(), lv_layer_bottom(), lv_layer_top(), lv_layer_sys()})
+    if (auto *keyboard = bound_keyboard(layer, textarea)) return keyboard;
+  return nullptr;
+}
+
+static bool notify_software_keyboard(lv_obj_t *textarea, lv_event_code_t code) {
+  auto *keyboard = keyboard_for(textarea);
+  if (!keyboard) return false;
+  lv_obj_send_event(keyboard, code, nullptr);
+  return true;
 }
 
 static bool object_hidden_in_tree(lv_obj_t *object) {
@@ -621,6 +618,26 @@ static void focus_object_event(lv_event_t *event) {
   }
 }
 
+extern "C" bool cm0_input_toggle_language(lv_obj_t *textarea) {
+  if (!textarea || lv_group_get_focused(lv_group_get_default()) != textarea ||
+      !lv_obj_has_class(textarea, &lv_textarea_class)) return false;
+  bool handled = false;
+  lv_obj_send_event(textarea, LV_EVENT_LILYGO_INPUT_METHOD_TOGGLE, &handled);
+  return handled;
+}
+
+static void toggle_language_event(lv_event_t *event) {
+  auto *state = static_cast<app_input_state_t *>(lv_event_get_user_data(event));
+  auto *handled = static_cast<bool *>(lv_event_get_param(event));
+  if (!handled || !state->group || state->focus_suppressed ||
+      (state->keyboard && lv_indev_get_group(state->keyboard) != state->group)) return;
+  lv_obj_t *editor = lv_group_get_focused(state->group);
+  auto *target = lv_event_get_target(event);
+  if (!editor || (target != state->keyboard && target != editor) ||
+      !lv_obj_has_class(editor, &lv_textarea_class) || !in_focus_scope(editor, state)) return;
+  *handled = state->ime.toggle(editor, keyboard_for(editor));
+}
+
 static void watch_editable_object(lv_obj_t *object, app_input_state_t *state) {
   if (!object || !state || !lv_obj_is_editable(object)) return;
   const uint32_t event_count = lv_obj_get_event_count(object);
@@ -631,6 +648,8 @@ static void watch_editable_object(lv_obj_t *object, app_input_state_t *state) {
       return;
   }
   lv_obj_add_event_cb(object, focus_object_event, LV_EVENT_FOCUSED, state);
+  if (lv_obj_has_class(object, &lv_textarea_class))
+    lv_obj_add_event_cb(object, toggle_language_event, LV_EVENT_LILYGO_INPUT_METHOD_TOGGLE, state);
 }
 
 static void hardware_key_event(lv_event_t *event) {
@@ -655,6 +674,14 @@ static void hardware_key_event(lv_event_t *event) {
       lv_obj_invalidate(focused);
   }
   if (!state->focus_suppressed) refresh_focus(state);
+
+  auto *editor = lv_group_get_focused(state->group);
+  if (editor && lv_obj_has_class(editor, &lv_textarea_class) &&
+      state->ime.key(editor, key, keyboard_for(editor))) {
+    // One physical press must not both confirm a candidate and submit a form.
+    lv_indev_wait_release(state->keyboard);
+    return;
+  }
 
   /* LVGL emits LV_EVENT_KEY repeatedly while a key is held. ESC changes the
    * group itself, so processing its repeat would immediately quit the app
@@ -736,6 +763,7 @@ static void keyboard_deleted(lv_event_t *event) {
   }
   /* evdev deletes the old indev when a driver rebind removes its event node.
    * Never retain that pointer or a held Enter/Esc across a reconnect. */
+  state->ime.blur();
   state->keyboard = nullptr;
   state->navigation_region = nullptr;
   state->hardware_keyboard = false;
@@ -759,6 +787,7 @@ static void attach_keyboard(app_input_state_t *state, lv_indev_t *keyboard,
   state->focus_suppressed = false;
   lv_indev_set_group(keyboard, state->group);
   lv_indev_add_event_cb(keyboard, hardware_key_event, LV_EVENT_KEY, state);
+  lv_indev_add_event_cb(keyboard, toggle_language_event, LV_EVENT_LILYGO_INPUT_METHOD_TOGGLE, state);
   lv_indev_add_event_cb(keyboard, keyboard_deleted, LV_EVENT_DELETE, state);
   if (lv_obj_t *focused = lv_group_get_focused(state->group))
     lv_obj_invalidate(focused);
@@ -774,6 +803,10 @@ static void pointer_focus_event(lv_event_t *event) {
    * pointer before LVGL performs its normal click-to-focus step, otherwise a
    * textarea cannot be focused again after leaving it with ESC. */
   lv_obj_t *active = lv_indev_get_active_obj();
+  // The candidate bar is an accessory of the editor, not a focus target.
+  auto *panel = state->ime.panel();
+  for (auto *part = active; part; part = lv_obj_get_parent(part))
+    if (part == panel) return;
   if (active && lv_obj_is_editable(active) && !object_hidden_in_tree(active) &&
       !lv_obj_has_state(active, LV_STATE_DISABLED) &&
       lv_obj_get_group(active) != state->group)
@@ -783,7 +816,8 @@ static void pointer_focus_event(lv_event_t *event) {
 
 static void collect_focusable(lv_obj_t *object, lv_group_t *group,
                               app_input_state_t *state) {
-  if (!object || !group) return;
+  if (!object || !group || object == state->ime.panel()) return;
+  if (is_software_keyboard(object)) state->ime.watch_keyboard(object);
   if (!in_focus_scope(object, state) && lv_obj_get_group(object) == group)
     lv_group_remove_obj(object);
   if (object_hidden_in_tree(object) || object_disabled_in_tree(object)) {
@@ -838,6 +872,15 @@ static void input_housekeeping(lv_timer_t *timer) {
   }
   if (!state->focus_suppressed) {
     refresh_focus(state);
+  }
+  auto *editor = lv_group_get_focused(state->group);
+  const bool private_group = state->keyboard && lv_indev_get_group(state->keyboard) != state->group;
+  if (!private_group && !state->focus_suppressed && editor &&
+      lv_obj_has_class(editor, &lv_textarea_class) && in_focus_scope(editor, state)) {
+    state->ime.focus(editor, keyboard_for(editor));
+    state->ime.maintain();
+  } else {
+    state->ime.blur();
   }
   if (!state->hardware_keyboard) return;
 
@@ -1030,10 +1073,9 @@ static void apply_display_orientation(lv_display_t *display,
                             landscape ? options->height : options->width,
                             landscape ? options->width : options->height);
 #else
-  // Keep application rotation aligned with the Launcher: LVGL rotation 90
-  // produces the same clockwise landscape orientation for both processes.
-  const lv_display_rotation_t rotation = landscape ? LV_DISPLAY_ROTATION_90
-                                                   : LV_DISPLAY_ROTATION_0;
+  const bool native_landscape = lv_display_get_original_horizontal_resolution(display) >
+                                lv_display_get_original_vertical_resolution(display);
+  const auto rotation = landscape != native_landscape ? LV_DISPLAY_ROTATION_90 : LV_DISPLAY_ROTATION_0;
   // Setting the same rotation still sends a resolution event in LVGL, which
   // needlessly rebuilds the DRM/EGL display during portrait startup.
   if (lv_display_get_rotation(display) != rotation)
@@ -1216,16 +1258,29 @@ int cm0_app_run(int argc, char **argv, const cm0_app_descriptor_t *descriptor) {
   lv_obj_invalidate(lv_screen_active());
   lv_refr_now(display);
   const uint32_t frame_ready = tick_ms();
-  fprintf(stderr,
+  auto scanout_failed = [&] {
+#if LV_USE_LINUX_DRM && defined(LV_LINUX_DRM_HAS_SCANOUT_STATUS)
+    return display_alive && strcmp(options.display_backend, "drm") == 0 && lv_linux_drm_has_scanout_error(display);
+#else
+    return false;
+#endif
+  };
+  if (!scanout_failed()) {
+    fprintf(stderr,
           "[appkit] UI ready app_id=%s first_frame_ms=%u runtime_ms=%u "
           "display_ms=%u chrome_ms=%u open_ms=%u render_ms=%u\n",
           descriptor->id, frame_ready - startup_started,
           runtime_ready - startup_started,
           display_ready - runtime_ready, chrome_ready - display_ready,
           app_ready - chrome_ready, frame_ready - app_ready);
+  }
 
-  while (app_running) {
+  lilygo_ui_control_hooks control_hooks{};
+  control_hooks.home = [](void *) { app_running = 0; return true; };
+  auto *control = lilygo_ui_control_create(descriptor->id, &control_hooks);
+  while (app_running && !scanout_failed()) {
     uint32_t delay = lv_timer_handler();
+    if (display_alive) lilygo_ui_control_poll(control);
     if (delay < 1)
       delay = 1;
     if (delay > 20)
@@ -1233,6 +1288,7 @@ int cm0_app_run(int argc, char **argv, const cm0_app_descriptor_t *descriptor) {
     usleep(delay * 1000U);
   }
 
+  lilygo_ui_control_destroy(control);
   if (exit_gesture_timer)
     lv_timer_delete(exit_gesture_timer);
   if (input_timer) lv_timer_delete(input_timer);
@@ -1241,5 +1297,5 @@ int cm0_app_run(int argc, char **argv, const cm0_app_descriptor_t *descriptor) {
     lv_group_delete(input_group);
   }
 
-  return 0;
+  return scanout_failed() ? 1 : 0;
 }

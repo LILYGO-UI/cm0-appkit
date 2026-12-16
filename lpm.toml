@@ -3,7 +3,7 @@ schema_version = 1
 [project]
 kind = "application"
 package = "lilygo-ui-appkit-dev"
-version = "0.1.1"
+version = "0.1.2"
 app_id = "cc.lilygo.ui.AppKit"
 title = "LILYGO UI AppKit"
 summary = "Static LILYGO UI source SDK and shared fonts"

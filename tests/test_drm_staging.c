@@ -22,6 +22,7 @@ typedef struct {
     drm_buffer_t drm_bufs[2];
     drm_buffer_t *act_buf;
     unsigned int next_buf;
+    bool scanout_failed;
 } drm_dev_t;
 typedef struct {
     drm_dev_t *driver;
@@ -86,7 +87,7 @@ int main(void)
         memset(scanout, 0xaa, sizeof(scanout));
         memset(drawing, 0x3c, sizeof(drawing));
         memcpy(expected, drawing, sizeof(expected));
-        drm_dev_t driver = {{{scanout[0], 32}, {scanout[1], 32}}, NULL, 0};
+        drm_dev_t driver = {{{scanout[0], 32}, {scanout[1], 32}}, NULL, 0, false};
         lv_display_t display = {&driver, {drawing}, false, 5, 3, 0, bytes};
         lv_event_t event = {&display};
         current = &display;
@@ -115,11 +116,12 @@ int main(void)
         drm_dmabuf_set_active_buf(&event);
         drm_buffer_t *pending = driver.act_buf;
         drm_flush(&display, NULL, drawing);
-        assert(driver.act_buf == pending); // Failed presentation retains its target for retry.
+        assert(driver.scanout_failed && driver.act_buf == pending);
+        unsigned attempts = commits;
         fail_commit = false;
         drm_flush(&display, NULL, drawing);
-        assert(!driver.act_buf);
+        assert(commits == attempts); // A new display must take ownership before another flip.
     }
-    assert(rotations == 10);
-    puts("RGB565/XRGB8888 staging, padded row copies, alternating scanout, rotation and failed commit retry passed");
+    assert(rotations == 8); // Three rotated frames and the failed commit per pixel format.
+    puts("RGB565/XRGB8888 staging, padded row copies, alternating scanout, rotation and failed commit teardown passed");
 }
